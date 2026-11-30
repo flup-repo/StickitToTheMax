@@ -113,11 +113,16 @@ final class DrawingCanvasOverlay {
 
     func syncFrameToScreens() {
         let unionFrame = Self.allScreensUnionFrame()
-        if !unionFrame.isEmpty && window.frame != unionFrame {
-            window.setFrame(unionFrame, display: false)
-            canvasView.frame = NSRect(origin: .zero, size: unionFrame.size)
-            canvasView.needsDisplay = true
+        guard !unionFrame.isEmpty else { return }
+        window.level = NSWindow.Level(rawValue: StickyWindow.wallpaperLevel.rawValue + 1)
+        if window.frame != unionFrame {
+            window.setFrame(unionFrame, display: true)
         }
+        let targetSize = window.frame.size
+        if canvasView.frame.size != targetSize || canvasView.frame.origin != .zero {
+            canvasView.frame = NSRect(origin: .zero, size: targetSize)
+        }
+        canvasView.needsDisplay = true
     }
 
     func setVisible(_ visible: Bool) {
@@ -249,6 +254,10 @@ private final class DrawingCanvasWindow: NSWindow {
 
     override var canBecomeKey: Bool { !ignoresMouseEvents }
     override var canBecomeMain: Bool { false }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { // Escape
