@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     private let drawingCanvas = DrawingCanvasOverlay()
     private let drawingToolbar = DrawingToolbarWindow()
     private var displayTransform: CanvasTransform = .identity
+    private var screenRefreshWorkItems: [DispatchWorkItem] = []
     private var drawHotKeyRef: EventHotKeyRef?
     private var hotKeyHandlerRef: EventHandlerRef?
 
@@ -42,16 +43,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
 
         setupEditMenu()
         setupStatusItem()
-        loadInitialNotes()
-        loadInitialDrawings()
-        refreshDisplayTransform()
-        observeScreenChanges()
+        observeScreenAndPowerChanges()
+        loadInitialState()
+        scheduleDisplayTransformRefreshes(delays: [0.4, 1.5])
         installDesktopMarqueeMonitor()
         registerDrawingHotKey()
         updateManager.startIfAutoCheckEnabled()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        cancelScheduledDisplayRefreshes()
         unregisterDrawingHotKey()
         if let globalMouseMonitor {
             NSEvent.removeMonitor(globalMouseMonitor)
@@ -369,7 +370,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
 
     // MARK: - Loading & Lifecycle
 
-    private func loadInitialNotes() {
+    private func loadInitialState() {
         if let saved = store.load() {
             notes = saved
         } else {
@@ -377,14 +378,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
             store.saveImmediately(notes)
         }
 
+        let savedStrokes = drawingStore.load()
+        displayTransform = computeDisplayTransform(notes: notes, strokes: savedStrokes)
+
         for note in notes {
             spawnController(for: note, focus: false)
         }
+        drawingCanvas.displayTransform = displayTransform
+        drawingCanvas.setStrokes(savedStrokes)
         rebuildStatusMenu()
     }
 
     private func makeStarterNotes() -> [StickyNote] {
-        let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+        let screenFrame = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let margin: CGFloat = 36
         let width = CGFloat(StickyNote.defaultWidth)
@@ -420,12 +426,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         ]
     }
 
-    private func loadInitialDrawings() {
-        let savedStrokes = drawingStore.load()
-        drawingCanvas.setStrokes(savedStrokes)
-        rebuildStatusMenu()
-    }
-
     private func spawnController(for note: StickyNote, focus: Bool) {
         let image: NSImage?
         if let filename = note.imageFilename {
@@ -443,14 +443,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     }
 
     private func nextPlacementFrame(near reference: StickyNote? = nil) -> StickyFrame {
-        let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+        let screenFrame = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let width = CGFloat(StickyNote.defaultWidth)
         let height = CGFloat(StickyNote.defaultHeight)
 
         var origin: NSPoint
         if let ref = reference {
-            origin = NSPoint(x: CGFloat(ref.frame.x) - 28, y: CGFloat(ref.frame.y) - 28)
+            let refDisplay = displayTransform.apply(to: ref.frame.nsRect)
+            origin = NSPoint(x: refDisplay.origin.x - 28, y: refDisplay.origin.y - 28)
         } else {
             let offset = CGFloat(notes.count % 8) * 26
             origin = NSPoint(
@@ -474,12 +475,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         stickiesVisible = true
         clearSelection()
         spawnController(for: note, focus: true)
-        store.scheduleSave(notes)
+        store.saveImmediately(notes)
         rebuildStatusMenu()
     }
 
     private func createPictureSticky(image: NSImage, filename: String, title: String) {
-        let screenFrame = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame
+        let screenFrame = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let size = StickyGeometry.initialImageStickySize(imageSize: image.size)
         let offset = CGFloat(notes.count % 8) * 26
@@ -503,7 +504,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         stickiesVisible = true
         clearSelection()
         spawnController(for: note, focus: false)
-        store.scheduleSave(notes)
+        store.saveImmediately(notes)
         rebuildStatusMenu()
     }
 
@@ -517,17 +518,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
             controller.close()
         }
         notes.removeAll { $0.id == id }
-        store.scheduleSave(notes)
+        store.saveImmediately(notes)
         rebuildStatusMenu()
     }
 
-    // MARK: - Screen Changes
+    // MARK: - Screen & Power Changes
 
-    private func observeScreenChanges() {
+    private func observeScreenAndPowerChanges() {
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleScreenParametersChanged),
             name: NSApplication.didChangeScreenParametersNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleSystemDidWake),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleSystemWillPowerOff),
+            name: NSWorkspace.willPowerOffNotification,
             object: nil
         )
     }
@@ -535,32 +548,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     @objc private func handleScreenParametersChanged() {
         refreshDisplayTransform()
         // macOS WindowServer sometimes finishes repositioning windows slightly after
-        // didChangeScreenParametersNotification fires; re-apply once more to lock alignment.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
-            self?.refreshDisplayTransform()
+        // didChangeScreenParametersNotification fires; re-apply to lock alignment.
+        scheduleDisplayTransformRefreshes(delays: [0.3, 1.0])
+    }
+
+    @objc private func handleSystemDidWake() {
+        refreshDisplayTransform()
+        scheduleDisplayTransformRefreshes(delays: [0.4, 1.2])
+    }
+
+    @objc private func handleSystemWillPowerOff() {
+        store.saveImmediately(notes)
+        drawingStore.saveImmediately(drawingCanvas.strokes)
+    }
+
+    private func cancelScheduledDisplayRefreshes() {
+        for item in screenRefreshWorkItems {
+            item.cancel()
         }
+        screenRefreshWorkItems.removeAll()
+    }
+
+    private func scheduleDisplayTransformRefreshes(delays: [TimeInterval]) {
+        cancelScheduledDisplayRefreshes()
+        for delay in delays {
+            let item = DispatchWorkItem { [weak self] in
+                self?.refreshDisplayTransform()
+            }
+            screenRefreshWorkItems.append(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
+        }
+    }
+
+    private func computeDisplayTransform(notes: [StickyNote], strokes: [DrawingStroke]) -> CanvasTransform {
+        let screens = NSScreen.screens
+        guard let fallback = screens.first ?? NSScreen.main else { return .identity }
+        return CanvasTransform.fit(
+            notes: notes,
+            strokes: strokes,
+            screenFrames: screens.map(\.frame),
+            visibleScreenFrames: screens.map(\.visibleFrame),
+            fallbackVisibleFrame: fallback.visibleFrame
+        )
     }
 
     /// Maps the canonical layout (stickies + drawings together) uniformly onto the current
     /// monitor setup without destructively overwriting saved positions. Switching back to a
     /// larger monitor restores the exact original layout.
     private func refreshDisplayTransform() {
-        let screens = NSScreen.screens
-        guard let fallback = NSScreen.main ?? screens.first else { return }
-        let visibleFrames = screens.map(\.visibleFrame)
-
-        let nextTransform = CanvasTransform.fit(
-            notes: notes,
-            strokes: drawingCanvas.strokes,
-            visibleScreenFrames: visibleFrames,
-            fallbackVisibleFrame: fallback.visibleFrame
-        )
+        let nextTransform = computeDisplayTransform(notes: notes, strokes: drawingCanvas.strokes)
         displayTransform = nextTransform
 
         drawingCanvas.syncFrameToScreens()
         drawingCanvas.displayTransform = nextTransform
+        if !drawingCanvas.isDrawingMode {
+            drawingCanvas.setVisible(stickiesVisible)
+        }
         for controller in controllers.values {
             controller.applyDisplayTransform(nextTransform)
+            if stickiesVisible {
+                controller.showOnDesktop(focus: false)
+            }
         }
     }
 
@@ -716,7 +764,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
             }
         }
         notes.removeAll(where: \.isDone)
-        store.scheduleSave(notes)
+        store.saveImmediately(notes)
         rebuildStatusMenu()
     }
 
@@ -786,10 +834,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     func stickyControllerDidUpdate(_ note: StickyNote) {
         if let index = notes.firstIndex(where: { $0.id == note.id }) {
             let doneChanged = notes[index].isDone != note.isDone
+            let colorChanged = notes[index].color != note.color
             notes[index] = note
-            store.scheduleSave(notes)
+            if doneChanged || colorChanged {
+                store.saveImmediately(notes)
+            } else {
+                store.scheduleSave(notes)
+            }
             if doneChanged {
                 rebuildStatusMenu()
+            }
+        }
+    }
+
+    func stickyControllerDidCommitFrame(_ note: StickyNote) {
+        if let index = notes.firstIndex(where: { $0.id == note.id }) {
+            if notes[index] != note {
+                notes[index] = note
+                store.saveImmediately(notes)
             }
         }
     }
@@ -862,7 +924,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     }
 
     func stickyControllerDidEndMove() {
-        commitActiveGroupFrames()
+        commitActiveGroupFrames(isResize: false)
     }
 
     func stickyControllerDidBeginResize(id: UUID, edge: StickyResizeEdge) {
@@ -894,15 +956,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     }
 
     func stickyControllerDidEndResize() {
-        commitActiveGroupFrames()
+        commitActiveGroupFrames(isResize: true)
     }
 
-    private func commitActiveGroupFrames() {
+    private func commitActiveGroupFrames(isResize: Bool) {
         var didChange = false
         for id in activeGroupFrames.keys {
             if let controller = controllers[id],
                let index = notes.firstIndex(where: { $0.id == id }) {
-                let updated = controller.commitCurrentFrameToModel()
+                let updated = isResize
+                    ? controller.commitCurrentFrameToModel()
+                    : controller.commitMovedFrameToModel()
                 if notes[index] != updated {
                     notes[index] = updated
                     didChange = true
@@ -911,7 +975,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         }
         activeGroupFrames = [:]
         if didChange {
-            store.scheduleSave(notes)
+            store.saveImmediately(notes)
         }
     }
 
@@ -929,7 +993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
             }
         }
         if didChange {
-            store.scheduleSave(notes)
+            store.saveImmediately(notes)
         }
     }
 
@@ -947,14 +1011,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
             }
         }
         if didChange {
-            store.scheduleSave(notes)
+            store.saveImmediately(notes)
         }
     }
 
     // MARK: - DrawingCanvasOverlayDelegate
 
     func drawingCanvasDidUpdateStrokes(_ strokes: [DrawingStroke]) {
-        drawingStore.scheduleSave(strokes)
+        drawingStore.saveImmediately(strokes)
         syncDrawingToolbarState()
         rebuildStatusMenu()
     }

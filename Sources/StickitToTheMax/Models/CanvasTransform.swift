@@ -31,6 +31,14 @@ public struct CanvasTransform: Equatable, Sendable {
     }
 
     public func apply(to rect: NSRect) -> NSRect {
+        if isIdentity {
+            return NSRect(
+                x: round(rect.origin.x),
+                y: round(rect.origin.y),
+                width: round(rect.width),
+                height: round(rect.height)
+            )
+        }
         let minDisplayW = max(120, StickyNote.minSize.width * scale)
         let minDisplayH = max(90, StickyNote.minSize.height * scale)
         let width = max(minDisplayW, rect.width * scale)
@@ -97,30 +105,38 @@ public struct CanvasTransform: Equatable, Sendable {
     public static func fit(
         notes: [StickyNote],
         strokes: [DrawingStroke],
+        screenFrames: [NSRect]? = nil,
         visibleScreenFrames: [NSRect],
         fallbackVisibleFrame: NSRect,
         padding: CGFloat = 16
     ) -> CanvasTransform {
-        guard !visibleScreenFrames.isEmpty else { return .identity }
+        let activeScreens = (screenFrames?.isEmpty == false) ? screenFrames! : visibleScreenFrames
+        guard !activeScreens.isEmpty else { return .identity }
         guard let content = contentBounds(notes: notes, strokes: strokes),
               content.width > 1, content.height > 1 else {
             return .identity
         }
 
-        // If every sticky and stroke point is already comfortably inside the connected screens,
-        // keep 1:1 canonical coordinates.
+        // Check visibility against the full connected screen bounds (with a small edge tolerance)
+        // so stickies or strokes positioned near the menu bar, Dock, or spanning two adjacent
+        // monitors keep exact 1:1 canonical coordinates instead of spuriously re-centering.
+        let expandedScreens = activeScreens.map { $0.insetBy(dx: -16, dy: -16) }
         let allNotesVisible = notes.allSatisfy { note in
             let rect = note.frame.nsRect
-            return visibleScreenFrames.contains { screen in
-                screen.insetBy(dx: -4, dy: -4).contains(rect)
+            let corners = [
+                NSPoint(x: rect.minX, y: rect.minY),
+                NSPoint(x: rect.maxX, y: rect.minY),
+                NSPoint(x: rect.minX, y: rect.maxY),
+                NSPoint(x: rect.maxX, y: rect.maxY),
+            ]
+            return corners.allSatisfy { corner in
+                expandedScreens.contains { $0.contains(corner) }
             }
         }
         let allStrokesVisible = strokes.allSatisfy { stroke in
             stroke.points.allSatisfy { pt in
                 let p = pt.nsPoint
-                return visibleScreenFrames.contains { screen in
-                    screen.insetBy(dx: -4, dy: -4).contains(p)
-                }
+                return expandedScreens.contains { $0.contains(p) }
             }
         }
         if allNotesVisible && allStrokesVisible {
@@ -135,8 +151,30 @@ public struct CanvasTransform: Equatable, Sendable {
         let scaleY = target.height / content.height
         let scale = min(1.0, min(scaleX, scaleY))
 
-        let offsetX = target.midX - content.midX * scale
-        let offsetY = target.midY - content.midY * scale
+        let offsetX: CGFloat
+        let offsetY: CGFloat
+        if scale >= 0.9999 {
+            // Content fits at 1:1 without shrinking — nudge only the out-of-bounds axis
+            // by the minimum delta needed, preserving the user's placement on the other axis.
+            if content.minX < target.minX {
+                offsetX = target.minX - content.minX
+            } else if content.maxX > target.maxX {
+                offsetX = target.maxX - content.maxX
+            } else {
+                offsetX = 0
+            }
+
+            if content.minY < target.minY {
+                offsetY = target.minY - content.minY
+            } else if content.maxY > target.maxY {
+                offsetY = target.maxY - content.maxY
+            } else {
+                offsetY = 0
+            }
+        } else {
+            offsetX = target.midX - content.midX * scale
+            offsetY = target.midY - content.midY * scale
+        }
 
         return CanvasTransform(scale: scale, offsetX: offsetX, offsetY: offsetY)
     }

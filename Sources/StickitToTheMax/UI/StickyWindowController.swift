@@ -86,6 +86,7 @@ enum StickyGeometry {
 
 protocol StickyWindowControllerDelegate: AnyObject {
     func stickyControllerDidUpdate(_ note: StickyNote)
+    func stickyControllerDidCommitFrame(_ note: StickyNote)
     func stickyControllerDidRequestNew(near note: StickyNote)
     func stickyControllerDidRequestDelete(_ note: StickyNote)
     func stickyControllerDidCommandClick(id: UUID)
@@ -198,6 +199,24 @@ final class StickyWindowController: NSWindowController, NSWindowDelegate, Sticky
         isProgrammaticFrameChange = false
     }
 
+    func commitMovedFrameToModel() -> StickyNote {
+        if let frame = window?.frame {
+            let canonicalCenter = displayTransform.invert(NSPoint(x: frame.midX, y: frame.midY))
+            let canonicalRect = NSRect(
+                x: canonicalCenter.x - CGFloat(note.frame.width) * 0.5,
+                y: canonicalCenter.y - CGFloat(note.frame.height) * 0.5,
+                width: CGFloat(note.frame.width),
+                height: CGFloat(note.frame.height)
+            )
+            let updatedFrame = StickyFrame(rect: canonicalRect)
+            if updatedFrame != note.frame {
+                note.frame = updatedFrame
+                note.updatedAt = Date()
+            }
+        }
+        return note
+    }
+
     func commitCurrentFrameToModel() -> StickyNote {
         if let frame = window?.frame {
             let canonicalRect = displayTransform.invert(frame)
@@ -211,11 +230,17 @@ final class StickyWindowController: NSWindowController, NSWindowDelegate, Sticky
     }
 
     // MARK: - NSWindowDelegate
-    // Note: All user-initiated moves and resizes go through StickyContentView's explicit
-    // drag/resize loops and commit via `commitCurrentFrameToModel()`. We intentionally do NOT
-    // overwrite `note.frame` on system-initiated `windowDidMove`/`windowDidResize` callbacks
-    // (such as macOS repositioning windows during a monitor switch), which would otherwise
-    // desynchronize stickies from wallpaper drawings and corrupt the saved layout.
+    // Note: We intentionally do NOT overwrite `note.frame` on system-initiated
+    // `windowDidMove`/`windowDidResize` callbacks (such as macOS repositioning windows during
+    // a monitor switch), which would desynchronize stickies from wallpaper drawings and corrupt
+    // the saved layout. However, `windowDidEndLiveResize` ONLY fires after a user-initiated
+    // native `.resizable` border drag, so we commit and persist that frame immediately.
+
+    func windowDidEndLiveResize(_ notification: Notification) {
+        guard !isProgrammaticFrameChange else { return }
+        let updated = commitCurrentFrameToModel()
+        delegate?.stickyControllerDidCommitFrame(updated)
+    }
 
     // MARK: - StickyContentViewDelegate
 

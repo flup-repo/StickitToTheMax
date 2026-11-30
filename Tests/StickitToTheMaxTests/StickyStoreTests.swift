@@ -287,6 +287,162 @@ final class StickyStoreTests: XCTestCase {
         XCTAssertEqual(roundTripped.y, 900, accuracy: 0.5)
     }
 
+    func testCanvasTransformStaysIdentityWhenStickyAndDrawingNearMenuBarOrDock() {
+        let fullFrame = NSRect(x: 0, y: 0, width: 3440, height: 1440)
+        let visibleFrame = NSRect(x: 0, y: 70, width: 3440, height: 1340)
+
+        let topSticky = StickyNote(
+            title: "Personal",
+            frame: StickyFrame(x: 250, y: 1280, width: 251, height: 140) // maxY = 1420 > visibleFrame.maxY (1410)
+        )
+        let bottomSticky = StickyNote(
+            title: "Work",
+            frame: StickyFrame(x: 900, y: 20, width: 260, height: 160) // minY = 20 < visibleFrame.minY (70)
+        )
+        let stroke = DrawingStroke(
+            points: [DrawingPoint(x: 375, y: 1415), DrawingPoint(x: 375, y: 40)],
+            color: .yellow,
+            lineWidth: 4.0
+        )
+
+        let transform = CanvasTransform.fit(
+            notes: [topSticky, bottomSticky],
+            strokes: [stroke],
+            screenFrames: [fullFrame],
+            visibleScreenFrames: [visibleFrame],
+            fallbackVisibleFrame: visibleFrame
+        )
+        XCTAssertTrue(transform.isIdentity, "Stickies and drawings inside screen.frame should remain 1:1 identity")
+    }
+
+    func testCanvasTransformMinimalShiftPreservesUnaffectedAxisAndDrawingAlignment() {
+        let fullFrame = NSRect(x: 0, y: 0, width: 3440, height: 1440)
+        let visibleFrame = NSRect(x: 0, y: 0, width: 3440, height: 1410)
+
+        // Left-aligned stickies where only Y extends above the screen
+        let topSticky = StickyNote(
+            title: "Personal",
+            frame: StickyFrame(x: 254, y: 1476, width: 251, height: 140)
+        )
+        let wideSticky = StickyNote(
+            title: "Work",
+            frame: StickyFrame(x: 914, y: 1343, width: 686, height: 172)
+        )
+        let bottomSticky = StickyNote(
+            title: "Done",
+            frame: StickyFrame(x: 127, y: 575, width: 241, height: 160)
+        )
+        let arrow = DrawingStroke(
+            points: [DrawingPoint(x: 379.5, y: 1476), DrawingPoint(x: 379.5, y: 735)],
+            color: .blue,
+            lineWidth: 4.0
+        )
+
+        let transform = CanvasTransform.fit(
+            notes: [topSticky, wideSticky, bottomSticky],
+            strokes: [arrow],
+            screenFrames: [fullFrame],
+            visibleScreenFrames: [visibleFrame],
+            fallbackVisibleFrame: visibleFrame
+        )
+
+        XCTAssertEqual(transform.scale, 1.0, accuracy: 0.0001)
+        XCTAssertEqual(transform.offsetX, 0.0, accuracy: 0.0001, "Unaffected X axis must not be centered")
+        XCTAssertLessThan(transform.offsetY, 0.0, "Out-of-bounds Y axis should be nudged down into view")
+
+        let dispTop = transform.apply(to: topSticky.frame.nsRect)
+        let dispArrowStart = transform.apply(to: arrow.points[0].nsPoint)
+        XCTAssertEqual(dispTop.origin.x, 254, accuracy: 0.5)
+        XCTAssertEqual(dispArrowStart.x, dispTop.midX, accuracy: 0.5)
+        XCTAssertEqual(dispArrowStart.y, dispTop.minY, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(dispTop.maxY, visibleFrame.maxY)
+    }
+
+    func testCanvasTransformStaysIdentityWhenSpanningTwoMonitors() {
+        let leftScreen = NSRect(x: 0, y: 0, width: 1800, height: 1169)
+        let rightScreen = NSRect(x: 1800, y: 0, width: 3440, height: 1440)
+
+        let seamSticky = StickyNote(
+            title: "Seam",
+            frame: StickyFrame(x: 1700, y: 500, width: 260, height: 220)
+        )
+        let seamStroke = DrawingStroke(
+            points: [DrawingPoint(x: 1750, y: 600), DrawingPoint(x: 1900, y: 600)],
+            color: .yellow,
+            lineWidth: 4.0
+        )
+
+        let transform = CanvasTransform.fit(
+            notes: [seamSticky],
+            strokes: [seamStroke],
+            screenFrames: [leftScreen, rightScreen],
+            visibleScreenFrames: [leftScreen, rightScreen],
+            fallbackVisibleFrame: leftScreen
+        )
+        XCTAssertTrue(transform.isIdentity)
+    }
+
+    func testNativeLiveResizeCommitsAndNotifiesDelegate() {
+        final class SpyDelegate: StickyWindowControllerDelegate {
+            var committedNote: StickyNote?
+            func stickyControllerDidUpdate(_ note: StickyNote) {}
+            func stickyControllerDidCommitFrame(_ note: StickyNote) { committedNote = note }
+            func stickyControllerDidRequestNew(near note: StickyNote) {}
+            func stickyControllerDidRequestDelete(_ note: StickyNote) {}
+            func stickyControllerDidCommandClick(id: UUID) {}
+            func stickyControllerDidPlainClick(id: UUID) {}
+            func stickyControllerDidRequestClearSelection() {}
+            func stickyControllerDidBeginMove(id: UUID) {}
+            func stickyControllerDidDragMove(deltaX: CGFloat, deltaY: CGFloat) {}
+            func stickyControllerDidEndMove() {}
+            func stickyControllerDidBeginResize(id: UUID, edge: StickyResizeEdge) {}
+            func stickyControllerDidDragResize(edge: StickyResizeEdge, deltaX: CGFloat, deltaY: CGFloat) {}
+            func stickyControllerDidEndResize() {}
+            func stickyControllerDidAdjustFontSize(id: UUID, delta: Double) {}
+            func stickyControllerDidResetFontSize(id: UUID) {}
+        }
+
+        let note = StickyNote(
+            title: "Work",
+            body: "Resizable",
+            frame: StickyFrame(x: 300, y: 400, width: 260, height: 220)
+        )
+        let controller = StickyWindowController(note: note)
+        let spy = SpyDelegate()
+        controller.delegate = spy
+
+        let resizedFrame = NSRect(x: 300, y: 480, width: 420, height: 140)
+        controller.window?.setFrame(resizedFrame, display: false)
+        controller.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: controller.window))
+
+        XCTAssertEqual(spy.committedNote?.frame.width, 420)
+        XCTAssertEqual(spy.committedNote?.frame.height, 140)
+        XCTAssertEqual(spy.committedNote?.frame.x, 300)
+        XCTAssertEqual(spy.committedNote?.frame.y, 480)
+    }
+
+    func testCommitMovedFramePreservesCanonicalSizeUnderDisplayScale() {
+        let note = StickyNote(
+            title: "Personal",
+            body: "Scaled move",
+            frame: StickyFrame(x: 400, y: 600, width: 195, height: 145)
+        )
+        let controller = StickyWindowController(note: note)
+        let scaled = CanvasTransform(scale: 0.6, offsetX: 100, offsetY: 50)
+        controller.applyDisplayTransform(scaled)
+
+        // Move window by (+60, +30) in display space => (+100, +50) in canonical space
+        if let current = controller.window?.frame {
+            controller.setFrameProgrammatically(current.offsetBy(dx: 60, dy: 30))
+        }
+        let updated = controller.commitMovedFrameToModel()
+
+        XCTAssertEqual(updated.frame.width, 195, accuracy: 0.001, "Moving must never alter canonical width")
+        XCTAssertEqual(updated.frame.height, 145, accuracy: 0.001, "Moving must never alter canonical height")
+        XCTAssertEqual(updated.frame.x, 500, accuracy: 1.5)
+        XCTAssertEqual(updated.frame.y, 650, accuracy: 1.5)
+    }
+
     func testSemanticVersionParsingAndComparison() {
         let v100 = SemanticVersion(string: "v1.0.0")
         let v101 = SemanticVersion(string: "1.0.1")
