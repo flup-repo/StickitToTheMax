@@ -65,6 +65,12 @@ final class DrawingCanvasOverlay {
         }
     }
 
+    var canonicalClampBounds: NSRect? {
+        didSet {
+            canvasView.canonicalClampBounds = canonicalClampBounds
+        }
+    }
+
     init() {
         let unionFrame = Self.allScreensUnionFrame()
         window = DrawingCanvasWindow(contentRect: unionFrame)
@@ -312,6 +318,7 @@ private final class DrawingCanvasView: NSView {
     var displayTransform: CanvasTransform = .identity {
         didSet { needsDisplay = true }
     }
+    var canonicalClampBounds: NSRect?
     var isDrawingMode: Bool = false {
         didSet { needsDisplay = true }
     }
@@ -337,13 +344,21 @@ private final class DrawingCanvasView: NSView {
         addCursorRect(bounds, cursor: cursor)
     }
 
+    private func canonicalPoint(from screenPoint: NSPoint) -> NSPoint {
+        var point = displayTransform.invert(screenPoint)
+        if !displayTransform.isIdentity, let bounds = canonicalClampBounds {
+            point = CanvasTransform.clampPoint(point, inside: bounds)
+        }
+        return point
+    }
+
     override func mouseDown(with event: NSEvent) {
         guard isDrawingMode else { return }
         let screenPoint = NSEvent.mouseLocation
 
         switch tool {
         case .pen:
-            let canonicalPoint = displayTransform.invert(screenPoint)
+            let canonicalPoint = canonicalPoint(from: screenPoint)
             let canonicalWidth = DrawingStroke.clampedLineWidth(lineWidth / Double(displayTransform.scale))
             activeStroke = DrawingStroke(
                 points: [DrawingPoint(point: canonicalPoint)],
@@ -369,7 +384,7 @@ private final class DrawingCanvasView: NSView {
         switch tool {
         case .pen:
             guard var current = activeStroke else { return }
-            let canonicalPoint = displayTransform.invert(screenPoint)
+            let canonicalPoint = canonicalPoint(from: screenPoint)
             if let last = current.points.last {
                 let lastScreen = displayTransform.apply(to: last.nsPoint)
                 let dx = screenPoint.x - lastScreen.x

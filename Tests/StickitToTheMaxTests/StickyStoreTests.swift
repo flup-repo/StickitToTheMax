@@ -412,6 +412,8 @@ final class StickyStoreTests: XCTestCase {
         controller.delegate = spy
 
         let resizedFrame = NSRect(x: 300, y: 480, width: 420, height: 140)
+        controller.isUserMouseResizeActive = { true }
+        controller.windowWillStartLiveResize(Notification(name: NSWindow.willStartLiveResizeNotification, object: controller.window))
         controller.window?.setFrame(resizedFrame, display: false)
         controller.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: controller.window))
 
@@ -419,6 +421,143 @@ final class StickyStoreTests: XCTestCase {
         XCTAssertEqual(spy.committedNote?.frame.height, 140)
         XCTAssertEqual(spy.committedNote?.frame.x, 300)
         XCTAssertEqual(spy.committedNote?.frame.y, 480)
+    }
+
+    func testSystemLiveResizeDuringMonitorSwitchDoesNotCorruptCanonicalFrame() {
+        let note = StickyNote(
+            title: "Work",
+            body: "Protected",
+            frame: StickyFrame(x: 300, y: 400, width: 260, height: 220)
+        )
+        let controller = StickyWindowController(note: note)
+        let scaled = CanvasTransform(scale: 0.7446, offsetX: 100, offsetY: 50)
+        controller.applyDisplayTransform(scaled)
+
+        // Simulate macOS firing BOTH windowWillStartLiveResize and windowDidEndLiveResize
+        // during a monitor switch with NO mouse button pressed (defaultIsUserMouseResizeActive == false)
+        controller.windowWillStartLiveResize(Notification(name: NSWindow.willStartLiveResizeNotification, object: controller.window))
+        controller.window?.setFrame(NSRect(x: 50, y: 50, width: 260, height: 220), display: false)
+        controller.windowDidEndLiveResize(Notification(name: NSWindow.didEndLiveResizeNotification, object: controller.window))
+
+        XCTAssertEqual(controller.note.frame, note.frame, "OS-initiated live resize during monitor switch must not corrupt canonical frame")
+    }
+
+    func testCanvasTransformPrefersExternalMonitorWhenMacBookIsPrimary() {
+        let macbookScreen = NSRect(x: 0, y: 0, width: 1800, height: 1131)
+        let externalScreen = NSRect(x: -3440, y: -168, width: 3440, height: 1410)
+
+        let leftSticky = StickyNote(
+            title: "Personal",
+            frame: StickyFrame(x: 200, y: 300, width: 260, height: 180)
+        )
+        let rightSticky = StickyNote(
+            title: "Work",
+            frame: StickyFrame(x: 2900, y: 1000, width: 260, height: 180)
+        )
+
+        let transform = CanvasTransform.fit(
+            notes: [leftSticky, rightSticky],
+            strokes: [],
+            screenFrames: [macbookScreen, externalScreen],
+            visibleScreenFrames: [macbookScreen, externalScreen],
+            fallbackVisibleFrame: macbookScreen
+        )
+
+        XCTAssertEqual(transform.scale, 1.0, accuracy: 0.0001, "Should keep 1:1 scale on the connected external monitor instead of shrinking onto smaller primary MacBook")
+        let dispLeft = transform.apply(to: leftSticky.frame.nsRect)
+        let dispRight = transform.apply(to: rightSticky.frame.nsRect)
+        XCTAssertTrue(externalScreen.contains(dispLeft))
+        XCTAssertTrue(externalScreen.contains(dispRight))
+    }
+
+    func testScaledMoveAndResizeStayClampedToReferenceCanvasAndReturnIdentityOnExternal() {
+        let externalFull = NSRect(x: 0, y: 0, width: 3440, height: 1440)
+        let externalVisible = NSRect(x: 0, y: 0, width: 3440, height: 1410)
+        let macbookVisible = NSRect(x: 0, y: 0, width: 1800, height: 1131)
+
+        let leftSticky = StickyNote(
+            title: "Left",
+            frame: StickyFrame(x: 100, y: 200, width: 260, height: 180)
+        )
+        let rightSticky = StickyNote(
+            title: "Right",
+            frame: StickyFrame(x: 3000, y: 1000, width: 260, height: 180)
+        )
+
+        let macTransform = CanvasTransform.fit(
+            notes: [leftSticky, rightSticky],
+            strokes: [],
+            screenFrames: [macbookVisible],
+            visibleScreenFrames: [macbookVisible],
+            fallbackVisibleFrame: macbookVisible
+        )
+        XCTAssertLessThan(macTransform.scale, 0.7)
+
+        let controller = StickyWindowController(note: leftSticky)
+        controller.canonicalClampBounds = externalFull
+        controller.applyDisplayTransform(macTransform)
+
+        // Drag sticky to the very top of the taller 16:10 MacBook screen (which would invert to y > 1440 without clamping)
+        if let current = controller.window?.frame {
+            controller.setFrameProgrammatically(NSRect(x: current.origin.x, y: 1020, width: current.width, height: current.height))
+        }
+        let movedNote = controller.commitMovedFrameToModel()
+        XCTAssertLessThanOrEqual(movedNote.frame.y + movedNote.frame.height, externalFull.maxY + 0.5)
+        XCTAssertGreaterThanOrEqual(movedNote.frame.y, externalFull.minY - 0.5)
+
+        // Commit an oversized resize -> must stay clamped to StickyNote.maxSize and externalFull
+        let resizedNote = controller.commitCanonicalFrame(NSRect(x: 2800, y: 1300, width: 1800, height: 400))
+        XCTAssertLessThanOrEqual(resizedNote.frame.width, Double(StickyNote.maxSize.width))
+        XCTAssertLessThanOrEqual(resizedNote.frame.x + resizedNote.frame.width, externalFull.maxX + 0.5)
+        XCTAssertLessThanOrEqual(resizedNote.frame.y + resizedNote.frame.height, externalFull.maxY + 0.5)
+
+        // Switching back to external 3440x1440 must return exact .identity
+        let backTransform = CanvasTransform.fit(
+            notes: [resizedNote, rightSticky],
+            strokes: [],
+            screenFrames: [externalFull],
+            visibleScreenFrames: [externalVisible],
+            fallbackVisibleFrame: externalVisible
+        )
+        XCTAssertTrue(backTransform.isIdentity, "Returning to external monitor must restore exact 1:1 identity")
+    }
+
+    func testBakeNormalizesCorruptedOversizedLayoutToIdentity() {
+        let externalFull = NSRect(x: 0, y: 0, width: 3440, height: 1440)
+        let externalVisible = NSRect(x: 0, y: 0, width: 3440, height: 1410)
+
+        let corruptedNote = StickyNote(
+            title: "Work",
+            frame: StickyFrame(x: 3431, y: 2620, width: 1623.4, height: 391.3)
+        )
+        let stroke = DrawingStroke(
+            points: [DrawingPoint(x: 0, y: 705), DrawingPoint(x: 856, y: 1625.9)],
+            color: .yellow,
+            lineWidth: 4.0
+        )
+
+        XCTAssertTrue(CanvasTransform.hasCorruptedOversizedNotes([corruptedNote]))
+
+        let fitTransform = CanvasTransform.fit(
+            notes: [corruptedNote],
+            strokes: [stroke],
+            screenFrames: [externalFull],
+            visibleScreenFrames: [externalVisible],
+            fallbackVisibleFrame: externalVisible
+        )
+        XCTAssertLessThan(fitTransform.scale, 1.0)
+
+        let baked = CanvasTransform.bake(transform: fitTransform, notes: [corruptedNote], strokes: [stroke])
+        XCTAssertFalse(CanvasTransform.hasCorruptedOversizedNotes(baked.notes))
+
+        let postBakeTransform = CanvasTransform.fit(
+            notes: baked.notes,
+            strokes: baked.strokes,
+            screenFrames: [externalFull],
+            visibleScreenFrames: [externalVisible],
+            fallbackVisibleFrame: externalVisible
+        )
+        XCTAssertTrue(postBakeTransform.isIdentity, "Baked layout should render at 1:1 identity on external monitor")
     }
 
     func testCommitMovedFramePreservesCanonicalSizeUnderDisplayScale() {

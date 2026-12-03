@@ -6,18 +6,18 @@ Lightweight native macOS app for pinning color-coded to-do stickies, pictures, a
 
 ![StickitToTheMax stickies, freehand wallpaper drawings, and picture sticky pinned to macOS wallpaper](assets/hero.jpg)
 
-## Download & Install (v1.0.2)
+## Download & Install (v1.0.3)
 
-**[Download StickitToTheMax-1.0.2.dmg](https://github.com/flup-repo/StickitToTheMax/releases/download/v1.0.2/StickitToTheMax-1.0.2.dmg)** *(macOS 13+)* · [All Releases](https://github.com/flup-repo/StickitToTheMax/releases/tag/v1.0.2)
+**[Download StickitToTheMax-1.0.3.dmg](https://github.com/flup-repo/StickitToTheMax/releases/download/v1.0.3/StickitToTheMax-1.0.3.dmg)** *(macOS 13+)* · [All Releases](https://github.com/flup-repo/StickitToTheMax/releases/tag/v1.0.3)
 
-1. Download **`StickitToTheMax-1.0.2.dmg`** using the link above.
+1. Download **`StickitToTheMax-1.0.3.dmg`** using the link above.
 2. Double-click the `.dmg` file and drag **StickitToTheMax.app** into your **Applications** folder.
 3. Launch **StickitToTheMax** from Applications — look for the note icon in your macOS menu bar.
 4. *(Optional)* Click the menu bar icon to enable **Launch at Login** and **Automatically Check for Updates** (or use **Check for Updates…** anytime to download & install the latest DMG automatically).
 
 > **First-launch note:** Because this open-source build is ad-hoc signed, macOS Gatekeeper may ask for confirmation on first open. Right-click **StickitToTheMax.app** in Applications → **Open**, or run `xattr -cr /Applications/StickitToTheMax.app` in Terminal.
 
-## Features (v1.0.2)
+## Features (v1.0.3)
 
 - **True wallpaper pinning**: Uses `CGWindowLevelForKey(.desktopIconWindow) + 1` with `.canJoinAllSpaces`, `.stationary`, and `.ignoresCycle` so stickies and drawings always stay strictly behind normal app windows, across all Spaces, and during Mission Control / **Show Desktop**.
 - **Featherweight native macOS**: Pure Swift & AppKit with zero third-party dependencies (~15–25 MB RAM, ~0% idle CPU, no Dock icon clutter).
@@ -34,7 +34,7 @@ Lightweight native macOS app for pinning color-coded to-do stickies, pictures, a
 - **Multi-select & group actions**:
   - Drag a marquee selection box on the wallpaper or `⌘+Click` stickies to move, resize, and adjust font sizes (`⌘+`, `⌘-`, `⌘0`) together.
 - **Monitor-switch layout preservation**:
-  - Switching between an external display and your built-in MacBook screen uniformly scales and fits all stickies and drawings together so order and arrow alignment stay intact, and restores your exact original layout when plugging back in.
+  - Switching between an ultrawide/external display and your built-in MacBook screen uniformly scales and fits all stickies and drawings together without letting macOS window repositioning corrupt saved sizes or positions, and restores your exact 1:1 layout when switching back. Includes a **Reset Layout Scale to 100%** menu option whenever a scaled display transform is active.
 - **In-app updates, Launch at Login & automatic persistence**:
   - Click **Check for Updates…** in the menu bar to automatically download and install the latest GitHub Release `.dmg`, or enable **Automatically Check for Updates** to stay updated in the background.
   - Toggle **Launch at Login** directly from the menu bar via native `SMAppService`.
