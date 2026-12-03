@@ -106,10 +106,17 @@ final class StickyWindowController: NSWindowController, NSWindowDelegate, Sticky
     private(set) var note: StickyNote
     let imageAspectRatio: CGFloat?
     private(set) var displayTransform: CanvasTransform = .identity
+    var canonicalClampBounds: NSRect?
+    var isScreenTransitionActive: Bool = false
+    /// Checks whether a live-resize notification corresponds to an actual user mouse drag
+    /// on this window (macOS fires `windowWillStartLiveResize`/`windowDidEndLiveResize`
+    /// synthetically on all windows during monitor switches without any mouse button held).
+    var isUserMouseResizeActive: (() -> Bool)?
     weak var delegate: StickyWindowControllerDelegate?
 
     private let stickyContentView: StickyContentView
     private var isProgrammaticFrameChange = false
+    private var isUserLiveResizing = false
 
     init(note: StickyNote, image: NSImage? = nil) {
         self.note = note
@@ -181,13 +188,23 @@ final class StickyWindowController: NSWindowController, NSWindowDelegate, Sticky
         stickyContentView.apply(note: note)
     }
 
+    func replaceNote(_ updated: StickyNote) {
+        note = updated
+        stickyContentView.apply(note: note)
+    }
+
     func applyDisplayTransform(_ transform: CanvasTransform) {
         displayTransform = transform
         let scaledMin = NSSize(
             width: max(120, StickyNote.minSize.width * transform.scale),
             height: max(90, StickyNote.minSize.height * transform.scale)
         )
+        let scaledMax = NSSize(
+            width: max(scaledMin.width, StickyNote.maxSize.width * transform.scale),
+            height: max(scaledMin.height, StickyNote.maxSize.height * transform.scale)
+        )
         window?.minSize = scaledMin
+        window?.maxSize = scaledMax
         let displayRect = transform.apply(to: note.frame.nsRect)
         setFrameProgrammatically(displayRect)
         stickyContentView.setDisplayScale(transform.scale)
@@ -199,19 +216,45 @@ final class StickyWindowController: NSWindowController, NSWindowDelegate, Sticky
         isProgrammaticFrameChange = false
     }
 
+    func commitCanonicalFrame(_ canonicalRect: NSRect) -> StickyNote {
+        let clampedSize = CanvasTransform.clampedStickySize(canonicalRect.size)
+        var sanitized = NSRect(
+            x: canonicalRect.origin.x,
+            y: canonicalRect.origin.y,
+            width: clampedSize.width,
+            height: clampedSize.height
+        )
+        if !displayTransform.isIdentity, let bounds = canonicalClampBounds {
+            sanitized = CanvasTransform.clampRect(sanitized, inside: bounds)
+        }
+        let updatedFrame = StickyFrame(rect: sanitized)
+        if updatedFrame != note.frame {
+            note.frame = updatedFrame
+            note.updatedAt = Date()
+        }
+        setFrameProgrammatically(displayTransform.apply(to: sanitized))
+        return note
+    }
+
     func commitMovedFrameToModel() -> StickyNote {
         if let frame = window?.frame {
             let canonicalCenter = displayTransform.invert(NSPoint(x: frame.midX, y: frame.midY))
-            let canonicalRect = NSRect(
+            var canonicalRect = NSRect(
                 x: canonicalCenter.x - CGFloat(note.frame.width) * 0.5,
                 y: canonicalCenter.y - CGFloat(note.frame.height) * 0.5,
                 width: CGFloat(note.frame.width),
                 height: CGFloat(note.frame.height)
             )
+            if !displayTransform.isIdentity, let bounds = canonicalClampBounds {
+                canonicalRect = CanvasTransform.clampRect(canonicalRect, inside: bounds)
+            }
             let updatedFrame = StickyFrame(rect: canonicalRect)
             if updatedFrame != note.frame {
                 note.frame = updatedFrame
                 note.updatedAt = Date()
+            }
+            if !displayTransform.isIdentity, canonicalClampBounds != nil {
+                setFrameProgrammatically(displayTransform.apply(to: canonicalRect))
             }
         }
         return note
@@ -219,11 +262,24 @@ final class StickyWindowController: NSWindowController, NSWindowDelegate, Sticky
 
     func commitCurrentFrameToModel() -> StickyNote {
         if let frame = window?.frame {
-            let canonicalRect = displayTransform.invert(frame)
+            let inverted = displayTransform.invert(frame)
+            let clampedSize = CanvasTransform.clampedStickySize(inverted.size)
+            var canonicalRect = NSRect(
+                x: inverted.midX - clampedSize.width * 0.5,
+                y: inverted.midY - clampedSize.height * 0.5,
+                width: clampedSize.width,
+                height: clampedSize.height
+            )
+            if !displayTransform.isIdentity, let bounds = canonicalClampBounds {
+                canonicalRect = CanvasTransform.clampRect(canonicalRect, inside: bounds)
+            }
             let updatedFrame = StickyFrame(rect: canonicalRect)
             if updatedFrame != note.frame {
                 note.frame = updatedFrame
                 note.updatedAt = Date()
+            }
+            if !displayTransform.isIdentity {
+                setFrameProgrammatically(displayTransform.apply(to: canonicalRect))
             }
         }
         return note
@@ -233,11 +289,30 @@ final class StickyWindowController: NSWindowController, NSWindowDelegate, Sticky
     // Note: We intentionally do NOT overwrite `note.frame` on system-initiated
     // `windowDidMove`/`windowDidResize` callbacks (such as macOS repositioning windows during
     // a monitor switch), which would desynchronize stickies from wallpaper drawings and corrupt
-    // the saved layout. However, `windowDidEndLiveResize` ONLY fires after a user-initiated
-    // native `.resizable` border drag, so we commit and persist that frame immediately.
+    // the saved layout. macOS ALSO fires `windowWillStartLiveResize`/`windowDidEndLiveResize`
+    // synthetically on every `.resizable` window during display switches — so we only commit
+    // native border drags when a mouse button is actually pressed on this window and no screen
+    // transition is active.
+
+    private func defaultIsUserMouseResizeActive() -> Bool {
+        guard (NSEvent.pressedMouseButtons & 1) != 0 else { return false }
+        guard let frame = window?.frame else { return false }
+        return frame.insetBy(dx: -16, dy: -16).contains(NSEvent.mouseLocation)
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) {
+        guard !isProgrammaticFrameChange, !isScreenTransitionActive else {
+            isUserLiveResizing = false
+            return
+        }
+        let isUserMouse = isUserMouseResizeActive?() ?? defaultIsUserMouseResizeActive()
+        isUserLiveResizing = isUserMouse
+    }
 
     func windowDidEndLiveResize(_ notification: Notification) {
-        guard !isProgrammaticFrameChange else { return }
+        let wasUserResize = isUserLiveResizing
+        isUserLiveResizing = false
+        guard wasUserResize, !isProgrammaticFrameChange, !isScreenTransitionActive else { return }
         let updated = commitCurrentFrameToModel()
         delegate?.stickyControllerDidCommitFrame(updated)
     }

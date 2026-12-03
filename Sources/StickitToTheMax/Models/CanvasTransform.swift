@@ -143,8 +143,18 @@ public struct CanvasTransform: Equatable, Sendable {
             return .identity
         }
 
+        // Pick the connected screen that best accommodates the canonical content (maximizing
+        // scale so a larger secondary monitor is preferred over crushing onto a smaller primary).
+        let candidateFrames = visibleScreenFrames.isEmpty ? [fallbackVisibleFrame] : visibleScreenFrames
+        let bestVisibleFrame = selectBestTargetFrame(
+            content: content,
+            candidates: candidateFrames,
+            preferred: fallbackVisibleFrame,
+            padding: padding
+        )
+
         // Fit the entire canonical layout uniformly into the target screen's visible frame.
-        let target = fallbackVisibleFrame.insetBy(dx: padding, dy: padding)
+        let target = bestVisibleFrame.insetBy(dx: padding, dy: padding)
         guard target.width > 100, target.height > 100 else { return .identity }
 
         let scaleX = target.width / content.width
@@ -177,5 +187,107 @@ public struct CanvasTransform: Equatable, Sendable {
         }
 
         return CanvasTransform(scale: scale, offsetX: offsetX, offsetY: offsetY)
+    }
+
+    private static func selectBestTargetFrame(
+        content: NSRect,
+        candidates: [NSRect],
+        preferred: NSRect,
+        padding: CGFloat
+    ) -> NSRect {
+        var bestFrame = preferred
+        var bestScale: CGFloat = -1
+        var bestIsPreferred = false
+        var bestArea: CGFloat = -1
+
+        for frame in candidates {
+            let target = frame.insetBy(dx: padding, dy: padding)
+            guard target.width > 100, target.height > 100 else { continue }
+            let scale = min(1.0, min(target.width / content.width, target.height / content.height))
+            let isPreferred = frame == preferred
+            let area = frame.width * frame.height
+
+            let isBetterScale = scale > bestScale + 0.0001
+            let isTie = abs(scale - bestScale) <= 0.0001
+            if isBetterScale
+                || (isTie && isPreferred && !bestIsPreferred)
+                || (isTie && isPreferred == bestIsPreferred && area > bestArea) {
+                bestFrame = frame
+                bestScale = scale
+                bestIsPreferred = isPreferred
+                bestArea = area
+            }
+        }
+
+        return bestFrame
+    }
+
+    // MARK: - Canonical Bounds & Sanitization
+
+    public static func clampPoint(_ point: NSPoint, inside bounds: NSRect) -> NSPoint {
+        guard bounds.width > 0, bounds.height > 0 else { return point }
+        return NSPoint(
+            x: min(max(point.x, bounds.minX), bounds.maxX),
+            y: min(max(point.y, bounds.minY), bounds.maxY)
+        )
+    }
+
+    public static func clampRect(_ rect: NSRect, inside bounds: NSRect) -> NSRect {
+        guard bounds.width > 0, bounds.height > 0 else { return rect }
+        let width = min(rect.width, bounds.width)
+        let height = min(rect.height, bounds.height)
+        let x = min(max(rect.origin.x, bounds.minX), bounds.maxX - width)
+        let y = min(max(rect.origin.y, bounds.minY), bounds.maxY - height)
+        return NSRect(x: x, y: y, width: width, height: height)
+    }
+
+    public static func clampedStickySize(_ size: NSSize) -> NSSize {
+        NSSize(
+            width: min(max(size.width, StickyNote.minSize.width), StickyNote.maxSize.width),
+            height: min(max(size.height, StickyNote.minSize.height), StickyNote.maxSize.height)
+        )
+    }
+
+    /// Returns true if any persisted sticky exceeds `StickyNote.maxSize`, which can only happen
+    /// from legacy un-clamped display-to-canonical inversion drift.
+    public static func hasCorruptedOversizedNotes(_ notes: [StickyNote]) -> Bool {
+        notes.contains { note in
+            note.frame.width > Double(StickyNote.maxSize.width) + 1.0
+                || note.frame.height > Double(StickyNote.maxSize.height) + 1.0
+        }
+    }
+
+    /// Bakes a display transform into canonical note frames and drawing strokes so the current
+    /// visible layout becomes exact 1:1 canonical coordinates.
+    public static func bake(
+        transform: CanvasTransform,
+        notes: [StickyNote],
+        strokes: [DrawingStroke]
+    ) -> (notes: [StickyNote], strokes: [DrawingStroke]) {
+        guard !transform.isIdentity else { return (notes, strokes) }
+        let now = Date()
+        let bakedNotes: [StickyNote] = notes.map { note in
+            var copy = note
+            let displayRect = transform.apply(to: note.frame.nsRect)
+            let clampedSize = clampedStickySize(displayRect.size)
+            let rect = NSRect(
+                x: round(displayRect.midX - clampedSize.width * 0.5),
+                y: round(displayRect.midY - clampedSize.height * 0.5),
+                width: round(clampedSize.width),
+                height: round(clampedSize.height)
+            )
+            copy.frame = StickyFrame(rect: rect)
+            copy.updatedAt = now
+            return copy
+        }
+        let bakedStrokes: [DrawingStroke] = strokes.map { stroke in
+            var copy = stroke
+            copy.points = stroke.points.map { pt in
+                DrawingPoint(point: transform.apply(to: pt.nsPoint))
+            }
+            copy.lineWidth = DrawingStroke.clampedLineWidth(Double(transform.applyLineWidth(stroke.lineWidth)))
+            return copy
+        }
+        return (bakedNotes, bakedStrokes)
     }
 }

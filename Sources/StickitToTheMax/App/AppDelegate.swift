@@ -13,9 +13,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     private var stickiesVisible = true
 
     // Wallpaper drawing & multi-monitor layout state
+    private static let referenceCanvasDefaultsKey = "StickitToTheMax.referenceCanvasFrame"
     private let drawingCanvas = DrawingCanvasOverlay()
     private let drawingToolbar = DrawingToolbarWindow()
     private var displayTransform: CanvasTransform = .identity
+    private var referenceCanvasFrame: NSRect?
     private var screenRefreshWorkItems: [DispatchWorkItem] = []
     private var drawHotKeyRef: EventHotKeyRef?
     private var hotKeyHandlerRef: EventHandlerRef?
@@ -23,6 +25,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     // Multi-selection & group drag/resize state
     private var selectedIDs: Set<UUID> = []
     private var activeGroupFrames: [UUID: NSRect] = [:]
+    private var activeGroupCanonicalFrames: [UUID: NSRect] = [:]
+    private var activeGroupResizedCanonicalFrames: [UUID: NSRect] = [:]
     private let marqueeOverlay = MarqueeSelectionOverlay()
     private var marqueeAnchor: NSPoint?
     private var marqueeBaseSelection: Set<UUID> = []
@@ -193,6 +197,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         )
         toggleVisibilityItem.target = self
         menu.addItem(toggleVisibilityItem)
+
+        if !displayTransform.isIdentity {
+            let pct = Int(round(displayTransform.scale * 100))
+            let resetScaleItem = NSMenuItem(
+                title: "Reset Layout Scale to 100% (currently \(pct)%)",
+                action: #selector(handleResetLayoutScale),
+                keyEquivalent: ""
+            )
+            resetScaleItem.target = self
+            menu.addItem(resetScaleItem)
+        }
 
         let loginStatus = SMAppService.mainApp.status
         let loginTitle = loginStatus == .requiresApproval
@@ -371,6 +386,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     // MARK: - Loading & Lifecycle
 
     private func loadInitialState() {
+        referenceCanvasFrame = loadSavedReferenceCanvasFrame()
+
         if let saved = store.load() {
             notes = saved
         } else {
@@ -378,12 +395,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
             store.saveImmediately(notes)
         }
 
-        let savedStrokes = drawingStore.load()
+        var savedStrokes = drawingStore.load()
         displayTransform = computeDisplayTransform(notes: notes, strokes: savedStrokes)
+
+        // Auto-heal legacy layouts corrupted by un-clamped display-to-canonical inversion
+        // (where persisted stickies exceed StickyNote.maxSize).
+        if CanvasTransform.hasCorruptedOversizedNotes(notes), !displayTransform.isIdentity {
+            let baked = CanvasTransform.bake(transform: displayTransform, notes: notes, strokes: savedStrokes)
+            notes = baked.notes
+            savedStrokes = baked.strokes
+            store.saveImmediately(notes)
+            drawingStore.saveImmediately(savedStrokes)
+            displayTransform = computeDisplayTransform(notes: notes, strokes: savedStrokes)
+        }
+
+        updateReferenceCanvasFrameIfIdentity(notes: notes, strokes: savedStrokes)
+        let clampBounds = displayTransform.isIdentity ? nil : referenceCanvasFrame
 
         for note in notes {
             spawnController(for: note, focus: false)
         }
+        drawingCanvas.canonicalClampBounds = clampBounds
         drawingCanvas.displayTransform = displayTransform
         drawingCanvas.setStrokes(savedStrokes)
         rebuildStatusMenu()
@@ -435,6 +467,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         }
         let controller = StickyWindowController(note: note, image: image)
         controller.delegate = self
+        controller.canonicalClampBounds = displayTransform.isIdentity ? nil : referenceCanvasFrame
         controllers[note.id] = controller
         controller.applyDisplayTransform(displayTransform)
         if stickiesVisible {
@@ -445,8 +478,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     private func nextPlacementFrame(near reference: StickyNote? = nil) -> StickyFrame {
         let screenFrame = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width = CGFloat(StickyNote.defaultWidth)
-        let height = CGFloat(StickyNote.defaultHeight)
+        let canonicalWidth = CGFloat(StickyNote.defaultWidth)
+        let canonicalHeight = CGFloat(StickyNote.defaultHeight)
+        let displayWidth = max(120, canonicalWidth * displayTransform.scale)
+        let displayHeight = max(90, canonicalHeight * displayTransform.scale)
 
         var origin: NSPoint
         if let ref = reference {
@@ -455,16 +490,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         } else {
             let offset = CGFloat(notes.count % 8) * 26
             origin = NSPoint(
-                x: screenFrame.maxX - width - 48 - offset,
-                y: screenFrame.maxY - height - 48 - offset
+                x: screenFrame.maxX - displayWidth - 48 - offset,
+                y: screenFrame.maxY - displayHeight - 48 - offset
             )
         }
 
-        origin.x = min(max(origin.x, screenFrame.minX + 16), screenFrame.maxX - width - 16)
-        origin.y = min(max(origin.y, screenFrame.minY + 16), screenFrame.maxY - height - 16)
+        origin.x = min(max(origin.x, screenFrame.minX + 16), screenFrame.maxX - displayWidth - 16)
+        origin.y = min(max(origin.y, screenFrame.minY + 16), screenFrame.maxY - displayHeight - 16)
 
-        let displayRect = NSRect(origin: origin, size: NSSize(width: width, height: height))
-        let canonicalRect = displayTransform.invert(displayRect)
+        let displayCenter = NSPoint(x: origin.x + displayWidth * 0.5, y: origin.y + displayHeight * 0.5)
+        let canonicalCenter = displayTransform.invert(displayCenter)
+        var canonicalRect = NSRect(
+            x: canonicalCenter.x - canonicalWidth * 0.5,
+            y: canonicalCenter.y - canonicalHeight * 0.5,
+            width: canonicalWidth,
+            height: canonicalHeight
+        )
+        if !displayTransform.isIdentity, let refBounds = referenceCanvasFrame {
+            canonicalRect = CanvasTransform.clampRect(canonicalRect, inside: refBounds)
+        }
         return StickyFrame(rect: canonicalRect)
     }
 
@@ -482,17 +526,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     private func createPictureSticky(image: NSImage, filename: String, title: String) {
         let screenFrame = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame
             ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let size = StickyGeometry.initialImageStickySize(imageSize: image.size)
+        let canonicalSize = StickyGeometry.initialImageStickySize(imageSize: image.size)
+        let displayWidth = max(120, canonicalSize.width * displayTransform.scale)
+        let displayHeight = max(90, canonicalSize.height * displayTransform.scale)
         let offset = CGFloat(notes.count % 8) * 26
         var origin = NSPoint(
-            x: screenFrame.midX - size.width / 2 + offset,
-            y: screenFrame.midY - size.height / 2 - offset
+            x: screenFrame.midX - displayWidth / 2 + offset,
+            y: screenFrame.midY - displayHeight / 2 - offset
         )
-        origin.x = min(max(origin.x, screenFrame.minX + 16), screenFrame.maxX - size.width - 16)
-        origin.y = min(max(origin.y, screenFrame.minY + 16), screenFrame.maxY - size.height - 16)
+        origin.x = min(max(origin.x, screenFrame.minX + 16), screenFrame.maxX - displayWidth - 16)
+        origin.y = min(max(origin.y, screenFrame.minY + 16), screenFrame.maxY - displayHeight - 16)
 
-        let displayRect = NSRect(origin: origin, size: size)
-        let canonicalRect = displayTransform.invert(displayRect)
+        let displayCenter = NSPoint(x: origin.x + displayWidth * 0.5, y: origin.y + displayHeight * 0.5)
+        let canonicalCenter = displayTransform.invert(displayCenter)
+        var canonicalRect = NSRect(
+            x: canonicalCenter.x - canonicalSize.width * 0.5,
+            y: canonicalCenter.y - canonicalSize.height * 0.5,
+            width: canonicalSize.width,
+            height: canonicalSize.height
+        )
+        if !displayTransform.isIdentity, let refBounds = referenceCanvasFrame {
+            canonicalRect = CanvasTransform.clampRect(canonicalRect, inside: refBounds)
+        }
         let note = StickyNote(
             title: title,
             body: "",
@@ -546,20 +601,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     }
 
     @objc private func handleScreenParametersChanged() {
+        setScreenTransitionActive(true)
         refreshDisplayTransform()
-        // macOS WindowServer sometimes finishes repositioning windows slightly after
+        // macOS WindowServer sometimes finishes repositioning/resizing windows slightly after
         // didChangeScreenParametersNotification fires; re-apply to lock alignment.
-        scheduleDisplayTransformRefreshes(delays: [0.3, 1.0])
+        scheduleDisplayTransformRefreshes(delays: [0.15, 0.45, 1.2])
     }
 
     @objc private func handleSystemDidWake() {
+        setScreenTransitionActive(true)
         refreshDisplayTransform()
-        scheduleDisplayTransformRefreshes(delays: [0.4, 1.2])
+        scheduleDisplayTransformRefreshes(delays: [0.25, 0.7, 1.5])
     }
 
     @objc private func handleSystemWillPowerOff() {
         store.saveImmediately(notes)
         drawingStore.saveImmediately(drawingCanvas.strokes)
+    }
+
+    private func setScreenTransitionActive(_ active: Bool) {
+        for controller in controllers.values {
+            controller.isScreenTransitionActive = active
+        }
     }
 
     private func cancelScheduledDisplayRefreshes() {
@@ -571,9 +634,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
 
     private func scheduleDisplayTransformRefreshes(delays: [TimeInterval]) {
         cancelScheduledDisplayRefreshes()
-        for delay in delays {
+        let lastIndex = delays.count - 1
+        for (idx, delay) in delays.enumerated() {
             let item = DispatchWorkItem { [weak self] in
-                self?.refreshDisplayTransform()
+                guard let self else { return }
+                self.refreshDisplayTransform()
+                if idx == lastIndex {
+                    self.setScreenTransitionActive(false)
+                }
             }
             screenRefreshWorkItems.append(item)
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: item)
@@ -592,24 +660,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         )
     }
 
+    private func loadSavedReferenceCanvasFrame() -> NSRect? {
+        guard let raw = UserDefaults.standard.string(forKey: Self.referenceCanvasDefaultsKey) else {
+            return nil
+        }
+        let rect = NSRectFromString(raw)
+        return (rect.width > 100 && rect.height > 100) ? rect : nil
+    }
+
+    private func saveReferenceCanvasFrame(_ rect: NSRect) {
+        referenceCanvasFrame = rect
+        UserDefaults.standard.set(NSStringFromRect(rect), forKey: Self.referenceCanvasDefaultsKey)
+    }
+
+    private func updateReferenceCanvasFrameIfIdentity(notes: [StickyNote], strokes: [DrawingStroke]) {
+        guard displayTransform.isIdentity else { return }
+        let screens = NSScreen.screens.map(\.frame)
+        guard !screens.isEmpty else { return }
+
+        let targetBounds: NSRect
+        if let content = CanvasTransform.contentBounds(notes: notes, strokes: strokes) {
+            let matching = screens.filter { $0.insetBy(dx: -16, dy: -16).intersects(content) }
+            let source = matching.isEmpty ? screens : matching
+            targetBounds = source.reduce(NSRect.zero) { partial, rect in
+                partial.isEmpty ? rect : partial.union(rect)
+            }
+        } else {
+            targetBounds = screens[0]
+        }
+
+        if targetBounds.width > 100, targetBounds.height > 100, referenceCanvasFrame != targetBounds {
+            saveReferenceCanvasFrame(targetBounds)
+        }
+    }
+
     /// Maps the canonical layout (stickies + drawings together) uniformly onto the current
     /// monitor setup without destructively overwriting saved positions. Switching back to a
     /// larger monitor restores the exact original layout.
     private func refreshDisplayTransform() {
         let nextTransform = computeDisplayTransform(notes: notes, strokes: drawingCanvas.strokes)
+        let transformChanged = nextTransform != displayTransform
         displayTransform = nextTransform
+        updateReferenceCanvasFrameIfIdentity(notes: notes, strokes: drawingCanvas.strokes)
+        let clampBounds = nextTransform.isIdentity ? nil : referenceCanvasFrame
 
+        drawingCanvas.canonicalClampBounds = clampBounds
         drawingCanvas.syncFrameToScreens()
         drawingCanvas.displayTransform = nextTransform
         if !drawingCanvas.isDrawingMode {
             drawingCanvas.setVisible(stickiesVisible)
         }
         for controller in controllers.values {
+            controller.canonicalClampBounds = clampBounds
             controller.applyDisplayTransform(nextTransform)
             if stickiesVisible {
                 controller.showOnDesktop(focus: false)
             }
         }
+        if transformChanged {
+            rebuildStatusMenu()
+        }
+    }
+
+    @objc private func handleResetLayoutScale() {
+        guard !displayTransform.isIdentity else { return }
+        let baked = CanvasTransform.bake(
+            transform: displayTransform,
+            notes: notes,
+            strokes: drawingCanvas.strokes
+        )
+        notes = baked.notes
+        for note in notes {
+            controllers[note.id]?.replaceNote(note)
+        }
+        drawingCanvas.setStrokes(baked.strokes)
+        store.saveImmediately(notes)
+        drawingStore.saveImmediately(baked.strokes)
+        refreshDisplayTransform()
+        rebuildStatusMenu()
     }
 
     // MARK: - Menu Actions
@@ -929,34 +1057,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
 
     func stickyControllerDidBeginResize(id: UUID, edge: StickyResizeEdge) {
         let ids = targetIDs(for: id)
-        activeGroupFrames = [:]
+        activeGroupCanonicalFrames = [:]
+        activeGroupResizedCanonicalFrames = [:]
         for targetID in ids {
-            if let frame = controllers[targetID]?.window?.frame {
-                activeGroupFrames[targetID] = frame
+            if let note = controllers[targetID]?.note {
+                activeGroupCanonicalFrames[targetID] = note.frame.nsRect
             }
         }
     }
 
     func stickyControllerDidDragResize(edge: StickyResizeEdge, deltaX: CGFloat, deltaY: CGFloat) {
-        let isSingle = activeGroupFrames.count == 1
-        for (id, startFrame) in activeGroupFrames {
+        let scale = max(displayTransform.scale, 0.1)
+        let canonicalDeltaX = deltaX / scale
+        let canonicalDeltaY = deltaY / scale
+        let isSingle = activeGroupCanonicalFrames.count == 1
+        for (id, startCanonicalFrame) in activeGroupCanonicalFrames {
             let controller = controllers[id]
             let aspectRatio = isSingle ? controller?.imageAspectRatio : nil
-            let minSize = controller?.window?.minSize ?? StickyNote.minSize
-            let resized = StickyGeometry.resizedRect(
-                from: startFrame,
+            var resizedCanonical = StickyGeometry.resizedRect(
+                from: startCanonicalFrame,
                 edge: edge,
-                deltaX: deltaX,
-                deltaY: deltaY,
-                minSize: minSize,
+                deltaX: canonicalDeltaX,
+                deltaY: canonicalDeltaY,
+                minSize: StickyNote.minSize,
+                maxSize: StickyNote.maxSize,
                 imageAspectRatio: aspectRatio
             )
-            controller?.setFrameProgrammatically(resized)
+            if !displayTransform.isIdentity, let refBounds = referenceCanvasFrame {
+                resizedCanonical = CanvasTransform.clampRect(resizedCanonical, inside: refBounds)
+            }
+            activeGroupResizedCanonicalFrames[id] = resizedCanonical
+            controller?.setFrameProgrammatically(displayTransform.apply(to: resizedCanonical))
         }
     }
 
     func stickyControllerDidEndResize() {
-        commitActiveGroupFrames(isResize: true)
+        var didChange = false
+        for (id, canonicalRect) in activeGroupResizedCanonicalFrames {
+            if let controller = controllers[id],
+               let index = notes.firstIndex(where: { $0.id == id }) {
+                let updated = controller.commitCanonicalFrame(canonicalRect)
+                if notes[index] != updated {
+                    notes[index] = updated
+                    didChange = true
+                }
+            }
+        }
+        activeGroupCanonicalFrames = [:]
+        activeGroupResizedCanonicalFrames = [:]
+        if didChange {
+            store.saveImmediately(notes)
+        }
     }
 
     private func commitActiveGroupFrames(isResize: Bool) {
