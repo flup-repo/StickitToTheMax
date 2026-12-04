@@ -625,4 +625,112 @@ final class StickyStoreTests: XCTestCase {
         XCTAssertEqual(release.dmgAsset?.name, "StickitToTheMax-1.1.0.dmg")
         XCTAssertEqual(release.dmgAsset?.browserDownloadURL.absoluteString, "https://example.com/StickitToTheMax-1.1.0.dmg")
     }
+
+    func testDrawingStrokeMarqueeRectIntersection() {
+        // Long vertical divider line (endpoints far outside the marquee)
+        let verticalLine = DrawingStroke(
+            points: [DrawingPoint(x: 1000, y: 0), DrawingPoint(x: 1000, y: 1400)],
+            color: .yellow,
+            lineWidth: 4.0
+        )
+        let crossingMarquee = NSRect(x: 950, y: 600, width: 100, height: 100)
+        XCTAssertTrue(verticalLine.intersects(rect: crossingMarquee), "Marquee crossing middle of segment must select it")
+
+        let besideMarquee = NSRect(x: 800, y: 600, width: 100, height: 100)
+        XCTAssertFalse(verticalLine.intersects(rect: besideMarquee))
+
+        // Diagonal line: marquee sits in its empty corner (inside boundingBox, outside actual segment)
+        let diagonal = DrawingStroke(
+            points: [DrawingPoint(x: 0, y: 0), DrawingPoint(x: 400, y: 400)],
+            color: .blue,
+            lineWidth: 4.0
+        )
+        let emptyCornerMarquee = NSRect(x: 320, y: 10, width: 70, height: 70)
+        XCTAssertFalse(diagonal.intersects(rect: emptyCornerMarquee), "Empty corner of diagonal bounding box must not falsely select")
+
+        let diagonalCrossMarquee = NSRect(x: 180, y: 180, width: 40, height: 40)
+        XCTAssertTrue(diagonal.intersects(rect: diagonalCrossMarquee))
+
+        // Single-point dot
+        let dot = DrawingStroke(points: [DrawingPoint(x: 50, y: 50)], color: .pink, lineWidth: 6.0)
+        XCTAssertTrue(dot.intersects(rect: NSRect(x: 40, y: 40, width: 20, height: 20)))
+        XCTAssertFalse(dot.intersects(rect: NSRect(x: 100, y: 100, width: 20, height: 20)))
+    }
+
+    func testDrawingStrokeTranslationAndClampedGroupMove() {
+        let s1 = DrawingStroke(
+            points: [DrawingPoint(x: 100, y: 100), DrawingPoint(x: 200, y: 100)],
+            color: .yellow,
+            lineWidth: 4.0
+        )
+        let s2 = DrawingStroke(
+            points: [DrawingPoint(x: 300, y: 200), DrawingPoint(x: 400, y: 200)],
+            color: .blue,
+            lineWidth: 4.0
+        )
+
+        let moved = s1.translated(dx: 25, dy: -15)
+        XCTAssertEqual(moved.id, s1.id)
+        XCTAssertEqual(moved.points[0].x, 125, accuracy: 0.001)
+        XCTAssertEqual(moved.points[0].y, 85, accuracy: 0.001)
+        XCTAssertEqual(moved.points[1].x, 225, accuracy: 0.001)
+
+        // Clamp group move inside 0..500 x 0..300 bounds (s2 maxX is 402 with lineWidth/2)
+        let bounds = NSRect(x: 0, y: 0, width: 500, height: 300)
+        let clamped = DrawingStroke.clampedTranslation(dx: 250, dy: 250, for: [s1, s2], inside: bounds)
+        XCTAssertEqual(clamped.x, 98, accuracy: 0.001, "Group should stop cleanly at maxX without squishing")
+        XCTAssertEqual(clamped.y, 98, accuracy: 0.001, "Group should stop cleanly at maxY without squishing")
+
+        let m1 = s1.translated(dx: clamped.x, dy: clamped.y)
+        let m2 = s2.translated(dx: clamped.x, dy: clamped.y)
+        // Relative distance between s1 and s2 preserved exactly
+        XCTAssertEqual(m2.points[0].x - m1.points[0].x, 200, accuracy: 0.001)
+        XCTAssertEqual(m2.points[0].y - m1.points[0].y, 100, accuracy: 0.001)
+    }
+
+    func testDrawingOverlaySelectNudgeRecolorDeleteAndUndo() {
+        let overlay = DrawingCanvasOverlay()
+        let line1 = DrawingStroke(
+            points: [DrawingPoint(x: 100, y: 100), DrawingPoint(x: 100, y: 500)],
+            color: .yellow,
+            lineWidth: 4.0
+        )
+        let line2 = DrawingStroke(
+            points: [DrawingPoint(x: 400, y: 100), DrawingPoint(x: 400, y: 500)],
+            color: .blue,
+            lineWidth: 4.0
+        )
+        overlay.setStrokes([line1, line2])
+        overlay.selectAllStrokes()
+        XCTAssertEqual(overlay.tool, .select)
+        XCTAssertEqual(overlay.selectedStrokeIDs, Set([line1.id, line2.id]))
+
+        // Nudge both strokes together
+        overlay.nudgeSelectedStrokes(screenDeltaX: 20, screenDeltaY: -10)
+        XCTAssertEqual(overlay.strokes[0].points[0].x, 120, accuracy: 0.001)
+        XCTAssertEqual(overlay.strokes[1].points[0].x, 420, accuracy: 0.001)
+        XCTAssertEqual(overlay.strokes[0].points[0].y, 90, accuracy: 0.001)
+
+        // Recolor selected strokes
+        overlay.recolorSelectedStrokes(to: .green)
+        XCTAssertTrue(overlay.strokes.allSatisfy { $0.color == .green })
+
+        // Delete selected strokes
+        overlay.deleteSelectedStrokes()
+        XCTAssertTrue(overlay.strokes.isEmpty)
+        XCTAssertTrue(overlay.selectedStrokeIDs.isEmpty)
+
+        // Undo restores deleted strokes, then previous colors, then original positions
+        overlay.undo()
+        XCTAssertEqual(overlay.strokes.count, 2)
+        XCTAssertTrue(overlay.strokes.allSatisfy { $0.color == .green })
+
+        overlay.undo()
+        XCTAssertEqual(overlay.strokes[0].color, .yellow)
+        XCTAssertEqual(overlay.strokes[1].color, .blue)
+
+        overlay.undo()
+        XCTAssertEqual(overlay.strokes[0].points[0].x, 100, accuracy: 0.001)
+        XCTAssertEqual(overlay.strokes[1].points[0].x, 400, accuracy: 0.001)
+    }
 }
