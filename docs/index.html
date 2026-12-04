@@ -99,7 +99,7 @@
       <div class="section-head">
         <span class="eyebrow">Interactive Preview</span>
         <h2>Try the wallpaper feel right here</h2>
-        <p>Drag stickies, edit notes, click <strong>✓</strong> to cross them off, pin a <strong>Picture</strong>, or click <strong>Draw</strong> to sketch arrows &amp; doodles directly on the wallpaper.</p>
+        <p>Drag stickies, edit notes, click <strong>✓</strong> to cross them off, pin a <strong>Picture</strong>, or click <strong>Draw</strong> to sketch, select, move, recolor, and delete drawings directly on the wallpaper.</p>
       </div>
 
       <div class="playground-toolbar">
@@ -138,6 +138,9 @@
 
         <!-- Floating frosted-glass drawing HUD pill -->
         <div class="draw-hud hidden" id="draw-hud" role="toolbar" aria-label="Drawing tools">
+          <button type="button" class="hud-tool-btn" id="hud-select-btn" title="Select &amp; Move (V)">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l7.07 17 2.51-7.39L21 11.07z"/></svg>
+          </button>
           <button type="button" class="hud-tool-btn active" id="hud-pen-btn" title="Pen (P)">
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"/><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/></svg>
           </button>

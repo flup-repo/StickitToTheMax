@@ -601,6 +601,18 @@ h1 {
   cursor: cell;
 }
 
+.draw-layer.active.select {
+  cursor: default;
+}
+
+.draw-layer.active.select.hover-stroke {
+  cursor: grab;
+}
+
+.draw-layer.active.select.dragging-stroke {
+  cursor: grabbing;
+}
+
 .btn.is-active {
   background: rgba(89, 171, 245, 0.22);
   border-color: rgba(89, 171, 245, 0.65);
@@ -661,6 +673,14 @@ h1 {
 .hud-action-btn:disabled {
   opacity: 0.35;
   cursor: default;
+}
+
+.hud-action-btn.danger {
+  color: #ff5f56;
+}
+
+.hud-action-btn.danger:hover:not(:disabled) {
+  background: rgba(255, 95, 86, 0.16);
 }
 
 .hud-sep {
