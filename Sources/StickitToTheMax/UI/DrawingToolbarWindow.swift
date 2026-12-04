@@ -5,14 +5,16 @@ protocol DrawingToolbarDelegate: AnyObject {
     func drawingToolbarDidSelectColor(_ color: PenColor)
     func drawingToolbarDidChangeLineWidth(_ width: Double)
     func drawingToolbarDidRequestUndo()
+    func drawingToolbarDidRequestDeleteSelected()
     func drawingToolbarDidRequestClearAll()
     func drawingToolbarDidRequestDone()
 }
 
-/// Compact floating frosted-glass HUD pill for choosing pen/eraser, color, tip size, undo, and clear.
+/// Compact floating frosted-glass HUD pill for choosing select/pen/eraser, color, tip size, undo, and delete/clear.
 final class DrawingToolbarWindow: NSPanel {
     weak var toolbarDelegate: DrawingToolbarDelegate?
 
+    private let selectButton = ToolbarIconButton()
     private let penButton = ToolbarIconButton()
     private let eraserButton = ToolbarIconButton()
     private var colorSwatches: [PenColor: ColorSwatchView] = [:]
@@ -25,9 +27,10 @@ final class DrawingToolbarWindow: NSPanel {
     private var selectedTool: DrawingTool = .pen
     private var selectedColor: PenColor = .yellow
     private var selectedWidth: Double = DrawingStroke.defaultLineWidth
+    private var selectedStrokeCount: Int = 0
 
     init() {
-        let initialRect = NSRect(x: 0, y: 0, width: 570, height: 48)
+        let initialRect = NSRect(x: 0, y: 0, width: 608, height: 48)
         super.init(
             contentRect: initialRect,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -58,13 +61,14 @@ final class DrawingToolbarWindow: NSPanel {
         orderFront(nil)
     }
 
-    func updateState(tool: DrawingTool, color: PenColor, lineWidth: Double, canUndo: Bool, hasStrokes: Bool) {
+    func updateState(tool: DrawingTool, color: PenColor, lineWidth: Double, canUndo: Bool, hasStrokes: Bool, selectedCount: Int = 0) {
         selectedTool = tool
         selectedColor = color
         selectedWidth = lineWidth
+        selectedStrokeCount = selectedCount
         sizeSlider.doubleValue = lineWidth
         undoButton.isEnabled = canUndo
-        clearButton.isEnabled = hasStrokes
+        clearButton.isEnabled = selectedCount > 0 || hasStrokes
         refreshSelectionUI()
     }
 
@@ -97,9 +101,11 @@ final class DrawingToolbarWindow: NSPanel {
             stack.bottomAnchor.constraint(equalTo: effectView.bottomAnchor),
         ])
 
-        // Pen & Eraser buttons
+        // Select, Pen & Eraser buttons
+        configureToolButton(selectButton, symbol: "cursorarrow", tooltip: "Select & Move (V)", action: #selector(handleSelect))
         configureToolButton(penButton, symbol: "pencil.tip", tooltip: "Pen (P)", action: #selector(handlePen))
         configureToolButton(eraserButton, symbol: "eraser", tooltip: "Stroke Eraser (E)", action: #selector(handleEraser))
+        stack.addArrangedSubview(selectButton)
         stack.addArrangedSubview(penButton)
         stack.addArrangedSubview(eraserButton)
         stack.addArrangedSubview(makeSeparator())
@@ -208,6 +214,9 @@ final class DrawingToolbarWindow: NSPanel {
 
     private func refreshSelectionUI() {
         let accent = NSColor.controlAccentColor
+        selectButton.layer?.backgroundColor = (selectedTool == .select) ? accent.withAlphaComponent(0.85).cgColor : NSColor.clear.cgColor
+        selectButton.contentTintColor = (selectedTool == .select) ? .white : .labelColor
+
         penButton.layer?.backgroundColor = (selectedTool == .pen) ? accent.withAlphaComponent(0.85).cgColor : NSColor.clear.cgColor
         penButton.contentTintColor = (selectedTool == .pen) ? .white : .labelColor
 
@@ -220,9 +229,24 @@ final class DrawingToolbarWindow: NSPanel {
 
         sizePreviewDot.dotDiameter = min(max(CGFloat(selectedWidth), 4), 18)
         sizePreviewDot.dotColor = (selectedTool == .eraser) ? NSColor.white.withAlphaComponent(0.75) : selectedColor.nsColor
+
+        if selectedStrokeCount > 0 {
+            clearButton.contentTintColor = .systemRed
+            let label = selectedStrokeCount == 1 ? "Delete Selected Drawing (⌫)" : "Delete \(selectedStrokeCount) Selected Drawings (⌫)"
+            clearButton.toolTip = label
+        } else {
+            clearButton.contentTintColor = .labelColor
+            clearButton.toolTip = "Clear All Drawings"
+        }
     }
 
     // MARK: - Actions
+
+    @objc private func handleSelect() {
+        selectedTool = .select
+        refreshSelectionUI()
+        toolbarDelegate?.drawingToolbarDidSelectTool(.select)
+    }
 
     @objc private func handlePen() {
         selectedTool = .pen
@@ -238,6 +262,11 @@ final class DrawingToolbarWindow: NSPanel {
 
     private func selectColor(_ color: PenColor) {
         selectedColor = color
+        if selectedTool == .select && selectedStrokeCount > 0 {
+            refreshSelectionUI()
+            toolbarDelegate?.drawingToolbarDidSelectColor(color)
+            return
+        }
         selectedTool = .pen
         refreshSelectionUI()
         toolbarDelegate?.drawingToolbarDidSelectTool(.pen)
@@ -255,7 +284,11 @@ final class DrawingToolbarWindow: NSPanel {
     }
 
     @objc private func handleClear() {
-        toolbarDelegate?.drawingToolbarDidRequestClearAll()
+        if selectedStrokeCount > 0 {
+            toolbarDelegate?.drawingToolbarDidRequestDeleteSelected()
+        } else {
+            toolbarDelegate?.drawingToolbarDidRequestClearAll()
+        }
     }
 
     @objc private func handleDone() {

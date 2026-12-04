@@ -152,6 +152,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         menu.addItem(drawItem)
 
         if !drawingCanvas.strokes.isEmpty {
+            if !drawingCanvas.isDrawingMode {
+                let selectDrawingsItem = NSMenuItem(
+                    title: "Select & Move Drawings",
+                    action: #selector(handleSelectDrawingsMode),
+                    keyEquivalent: ""
+                )
+                selectDrawingsItem.target = self
+                menu.addItem(selectDrawingsItem)
+            }
             let clearDrawingsItem = NSMenuItem(
                 title: "Clear All Drawings (\(drawingCanvas.strokes.count))",
                 action: #selector(handleClearAllDrawings),
@@ -794,6 +803,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         setDrawingMode(!drawingCanvas.isDrawingMode)
     }
 
+    @objc private func handleSelectDrawingsMode() {
+        setDrawingMode(true, initialTool: .select)
+    }
+
     // MARK: - Global Hotkey (Option + Shift + D)
 
     private func registerDrawingHotKey() {
@@ -847,7 +860,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         rebuildStatusMenu()
     }
 
-    private func setDrawingMode(_ enabled: Bool) {
+    private func setDrawingMode(_ enabled: Bool, initialTool: DrawingTool? = nil) {
         if enabled {
             if !stickiesVisible {
                 stickiesVisible = true
@@ -857,6 +870,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
             }
             clearSelection()
             finishMarqueeIfActive()
+            if let initialTool {
+                drawingCanvas.tool = initialTool
+            }
             drawingCanvas.isDrawingMode = true
             syncDrawingToolbarState()
             drawingToolbar.showCenteredNearTop()
@@ -873,7 +889,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
             color: drawingCanvas.penColor,
             lineWidth: drawingCanvas.lineWidth,
             canUndo: drawingCanvas.canUndo,
-            hasStrokes: !drawingCanvas.strokes.isEmpty
+            hasStrokes: !drawingCanvas.strokes.isEmpty,
+            selectedCount: drawingCanvas.selectedStrokeIDs.count
         )
     }
 
@@ -1186,6 +1203,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         syncDrawingToolbarState()
     }
 
+    func drawingCanvasDidChangeSelection(_ selectedIDs: Set<UUID>) {
+        syncDrawingToolbarState()
+    }
+
     // MARK: - DrawingToolbarDelegate
 
     func drawingToolbarDidSelectTool(_ tool: DrawingTool) {
@@ -1195,6 +1216,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
 
     func drawingToolbarDidSelectColor(_ color: PenColor) {
         drawingCanvas.penColor = color
+        if drawingCanvas.tool == .select && !drawingCanvas.selectedStrokeIDs.isEmpty {
+            drawingCanvas.recolorSelectedStrokes(to: color)
+        }
         syncDrawingToolbarState()
     }
 
@@ -1206,6 +1230,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     func drawingToolbarDidRequestUndo() {
         drawingCanvas.undo()
         syncDrawingToolbarState()
+    }
+
+    func drawingToolbarDidRequestDeleteSelected() {
+        drawingCanvas.deleteSelectedStrokes()
+        syncDrawingToolbarState()
+        rebuildStatusMenu()
     }
 
     func drawingToolbarDidRequestClearAll() {
