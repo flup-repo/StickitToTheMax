@@ -4,7 +4,7 @@ Lightweight native macOS app for pinning color-coded to-do stickies, pictures, a
 
 🌐 **Website & Interactive Preview:** [flup-repo.github.io/StickitToTheMax](https://flup-repo.github.io/StickitToTheMax/)
 
-![StickitToTheMax stickies, freehand wallpaper drawings, and picture sticky pinned to macOS wallpaper](assets/hero.jpg)
+![StickitToTheMax color-coded Work and Personal stickies, done-state tasks, freehand wallpaper dividers, and MCP-drawn artwork pinned to an ultrawide macOS desktop](assets/hero.jpg)
 
 ## Download & Install (v1.2.0)
 
