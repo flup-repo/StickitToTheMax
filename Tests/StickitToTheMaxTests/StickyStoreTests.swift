@@ -733,4 +733,155 @@ final class StickyStoreTests: XCTestCase {
         XCTAssertEqual(overlay.strokes[0].points[0].x, 100, accuracy: 0.001)
         XCTAssertEqual(overlay.strokes[1].points[0].x, 400, accuracy: 0.001)
     }
+
+    func testBackupExportAndImportReplaceRoundTripWithPicturesAndDrawings() throws {
+        let sourceDir = tempDir.appendingPathComponent("source", isDirectory: true)
+        let destDir = tempDir.appendingPathComponent("dest", isDirectory: true)
+        let sourceStickyStore = StickyStore(fileURL: sourceDir.appendingPathComponent("stickies.json"))
+        let destStickyStore = StickyStore(fileURL: destDir.appendingPathComponent("stickies.json"))
+        let destDrawingStore = DrawingStore(fileURL: destDir.appendingPathComponent("drawings.json"))
+
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x42, 0x42])
+        let picFilename = try sourceStickyStore.saveImageData(pngBytes, fileExtension: "png")
+        // Also create an unreferenced orphan image that should NOT be exported
+        _ = try sourceStickyStore.saveImageData(Data([1, 2, 3, 4]), fileExtension: "png")
+
+        let textNote = StickyNote(
+            title: "Work",
+            body: "Transfer this note",
+            color: .blue,
+            isDone: false,
+            fontSize: 16,
+            frame: StickyFrame(x: 120, y: 340, width: 280, height: 210)
+        )
+        let picNote = StickyNote(
+            title: "Diagram",
+            body: "",
+            color: .yellow,
+            imageFilename: picFilename,
+            frame: StickyFrame(x: 600, y: 200, width: 320, height: 240)
+        )
+        let stroke = DrawingStroke(
+            points: [DrawingPoint(x: 100, y: 100), DrawingPoint(x: 500, y: 400)],
+            color: .orange,
+            lineWidth: 6.0
+        )
+        let refFrame = NSRect(x: 0, y: 0, width: 3440, height: 1440)
+
+        let archiveURL = tempDir.appendingPathComponent("backup.zip")
+        let exportSummary = try BackupArchive.exportBackup(
+            notes: [textNote, picNote],
+            strokes: [stroke],
+            imagesDirectoryURL: sourceStickyStore.imagesDirectoryURL,
+            referenceCanvasFrame: refFrame,
+            appVersion: "1.4.0",
+            to: archiveURL
+        )
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: archiveURL.path))
+        XCTAssertEqual(exportSummary.stickyCount, 2)
+        XCTAssertEqual(exportSummary.pictureCount, 1, "Only referenced images should be exported")
+        XCTAssertEqual(exportSummary.drawingStrokeCount, 1)
+        XCTAssertGreaterThan(exportSummary.archiveSizeBytes, 0)
+
+        // Seed destination with an old picture sticky that should be cleaned up on replace
+        let oldImageFilename = try destStickyStore.saveImageData(Data([9, 9, 9]), fileExtension: "png")
+        let oldNote = StickyNote(
+            title: "Old",
+            imageFilename: oldImageFilename,
+            frame: StickyFrame(x: 10, y: 10, width: 200, height: 160)
+        )
+        destStickyStore.saveImmediately([oldNote])
+
+        let contents = try BackupArchive.readBackup(from: archiveURL)
+        XCTAssertEqual(contents.manifest?.formatVersion, BackupManifest.currentFormatVersion)
+        XCTAssertEqual(contents.manifest?.appVersion, "1.4.0")
+        XCTAssertEqual(contents.notes.count, 2)
+        XCTAssertEqual(contents.strokes.count, 1)
+        XCTAssertEqual(contents.images.count, 1)
+        XCTAssertEqual(contents.referenceCanvasFrame, refFrame)
+
+        let result = try BackupArchive.applyImport(
+            contents: contents,
+            mode: .replace,
+            existingNotes: [oldNote],
+            existingStrokes: [],
+            existingReferenceCanvasFrame: nil,
+            stickyStore: destStickyStore,
+            drawingStore: destDrawingStore
+        )
+
+        XCTAssertEqual(result.notes.count, 2)
+        XCTAssertEqual(result.strokes, [stroke])
+        XCTAssertEqual(result.importedPictureCount, 1)
+        XCTAssertEqual(result.referenceCanvasFrame, refFrame)
+
+        let importedPicNote = try XCTUnwrap(result.notes.first(where: { $0.title == "Diagram" }))
+        let importedPicName = try XCTUnwrap(importedPicNote.imageFilename)
+        let importedPicData = try Data(contentsOf: destStickyStore.imageURL(for: importedPicName))
+        XCTAssertEqual(importedPicData, pngBytes)
+
+        // Old unreferenced image should have been removed after replace
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destStickyStore.imageURL(for: oldImageFilename).path))
+
+        // Verify persisted JSON on destination
+        XCTAssertEqual(destStickyStore.load()?.count, 2)
+        XCTAssertEqual(destDrawingStore.load().count, 1)
+    }
+
+    func testBackupImportMergeAvoidsIDAndImageCollisions() throws {
+        let dir = tempDir.appendingPathComponent("merge", isDirectory: true)
+        let stickyStore = StickyStore(fileURL: dir.appendingPathComponent("stickies.json"))
+        let drawingStore = DrawingStore(fileURL: dir.appendingPathComponent("drawings.json"))
+
+        let imgBytes = Data([0x89, 0x50, 0x4E, 0x47, 0x01, 0x02])
+        let imgFile = try stickyStore.saveImageData(imgBytes, fileExtension: "png")
+
+        let existingNote = StickyNote(
+            title: "Existing",
+            body: "Keep me",
+            imageFilename: imgFile,
+            frame: StickyFrame(x: 50, y: 50, width: 260, height: 220)
+        )
+        let existingStroke = DrawingStroke(
+            points: [DrawingPoint(x: 10, y: 10), DrawingPoint(x: 50, y: 50)],
+            color: .yellow,
+            lineWidth: 4.0
+        )
+
+        let archiveURL = tempDir.appendingPathComponent("self-backup.zip")
+        try BackupArchive.exportBackup(
+            notes: [existingNote],
+            strokes: [existingStroke],
+            imagesDirectoryURL: stickyStore.imagesDirectoryURL,
+            referenceCanvasFrame: nil,
+            appVersion: "1.4.0",
+            to: archiveURL
+        )
+
+        let contents = try BackupArchive.readBackup(from: archiveURL)
+        let result = try BackupArchive.applyImport(
+            contents: contents,
+            mode: .merge,
+            existingNotes: [existingNote],
+            existingStrokes: [existingStroke],
+            existingReferenceCanvasFrame: NSRect(x: 0, y: 0, width: 1800, height: 1169),
+            stickyStore: stickyStore,
+            drawingStore: drawingStore
+        )
+
+        XCTAssertEqual(result.notes.count, 2)
+        XCTAssertNotEqual(result.notes[0].id, result.notes[1].id, "Merged duplicate note ID must be regenerated")
+        XCTAssertNotEqual(result.notes[0].imageFilename, result.notes[1].imageFilename, "Merged image must get a distinct filename")
+        XCTAssertEqual(result.strokes.count, 2)
+        XCTAssertNotEqual(result.strokes[0].id, result.strokes[1].id, "Merged duplicate stroke ID must be regenerated")
+        XCTAssertEqual(result.referenceCanvasFrame, NSRect(x: 0, y: 0, width: 1800, height: 1169))
+    }
+
+    func testBackupImportRejectsInvalidZip() throws {
+        let bogusFile = tempDir.appendingPathComponent("not-a-backup.zip")
+        try Data("hello world".utf8).write(to: bogusFile)
+
+        XCTAssertThrowsError(try BackupArchive.readBackup(from: bogusFile))
+    }
 }

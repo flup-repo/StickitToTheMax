@@ -3,10 +3,12 @@ import Carbon.HIToolbox
 import ServiceManagement
 import UniformTypeIdentifiers
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, StickyWindowControllerDelegate, DrawingCanvasOverlayDelegate, DrawingToolbarDelegate, UpdateManagerDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, StickyWindowControllerDelegate, DrawingCanvasOverlayDelegate, DrawingToolbarDelegate, UpdateManagerDelegate, SettingsWindowControllerDelegate {
     private let store: StickyStore
     private let drawingStore: DrawingStore
     private let updateManager: UpdateManager
+    private var settingsWindowController: SettingsWindowController?
+    private var lastBackupMessage: String?
     private var statusItem: NSStatusItem?
     private var controllers: [UUID: StickyWindowController] = [:]
     private var notes: [StickyNote] = []
@@ -74,6 +76,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
 
     private func setupEditMenu() {
         let mainMenu = NSMenu()
+
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "StickitToTheMax")
+        let settingsMenuItem = NSMenuItem(title: "Settings…", action: #selector(handleOpenSettings), keyEquivalent: ",")
+        settingsMenuItem.target = self
+        appMenu.addItem(settingsMenuItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -207,81 +220,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         toggleVisibilityItem.target = self
         menu.addItem(toggleVisibilityItem)
 
-        if !displayTransform.isIdentity {
-            let pct = Int(round(displayTransform.scale * 100))
-            let resetScaleItem = NSMenuItem(
-                title: "Reset Layout Scale to 100% (currently \(pct)%)",
-                action: #selector(handleResetLayoutScale),
-                keyEquivalent: ""
-            )
-            resetScaleItem.target = self
-            menu.addItem(resetScaleItem)
-        }
-
-        let loginStatus = SMAppService.mainApp.status
-        let loginTitle = loginStatus == .requiresApproval
-            ? "Launch at Login (Approve in Settings…)"
-            : "Launch at Login"
-        let launchAtLoginItem = NSMenuItem(
-            title: loginTitle,
-            action: #selector(handleToggleLaunchAtLogin),
-            keyEquivalent: ""
-        )
-        launchAtLoginItem.target = self
-        launchAtLoginItem.state = (loginStatus == .enabled) ? .on : .off
-        menu.addItem(launchAtLoginItem)
-
         menu.addItem(.separator())
 
-        let checkUpdatesTitle: String
-        switch updateManager.status {
-        case .idle:
-            checkUpdatesTitle = "Check for Updates…"
-        case .checking:
-            checkUpdatesTitle = "Checking for Updates…"
-        case .downloading(let version):
-            checkUpdatesTitle = "Downloading v\(version)…"
-        case .installing(let version):
-            checkUpdatesTitle = "Installing v\(version)…"
-        }
-        let checkUpdatesItem = NSMenuItem(
-            title: checkUpdatesTitle,
-            action: #selector(handleCheckForUpdates),
-            keyEquivalent: ""
-        )
-        checkUpdatesItem.target = self
-        checkUpdatesItem.isEnabled = !updateManager.isBusy
-        menu.addItem(checkUpdatesItem)
-
-        let autoCheckItem = NSMenuItem(
-            title: "Automatically Check for Updates",
-            action: #selector(handleToggleAutoCheckForUpdates),
-            keyEquivalent: ""
-        )
-        autoCheckItem.target = self
-        autoCheckItem.state = updateManager.isAutoCheckEnabled ? .on : .off
-        menu.addItem(autoCheckItem)
-
-        menu.addItem(.separator())
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(handleOpenSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        menu.addItem(settingsItem)
 
         let quitItem = NSMenuItem(title: "Quit StickitToTheMax", action: #selector(handleQuit), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
         statusItem?.menu = menu
+        refreshSettingsWindow()
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        let loginStatus = SMAppService.mainApp.status
-        if let item = menu.items.first(where: { $0.action == #selector(handleToggleLaunchAtLogin) }) {
-            item.title = loginStatus == .requiresApproval
-                ? "Launch at Login (Approve in Settings…)"
-                : "Launch at Login"
-            item.state = (loginStatus == .enabled) ? .on : .off
-        }
         if let pasteItem = menu.items.first(where: { $0.action == #selector(handlePastePictureSticky) }) {
             pasteItem.isEnabled = clipboardHasImage()
         }
+        refreshSettingsWindow()
     }
 
     // MARK: - Selection Management
@@ -913,8 +870,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         rebuildStatusMenu()
     }
 
-    @objc private func handleToggleVisibility() {
-        stickiesVisible.toggle()
+    @objc private func handleOpenSettings() {
+        openSettings(section: nil)
+    }
+
+    private func openSettings(section: SettingsSection?) {
+        if settingsWindowController == nil {
+            let controller = SettingsWindowController(state: currentSettingsState())
+            controller.delegate = self
+            settingsWindowController = controller
+        } else {
+            settingsWindowController?.update(state: currentSettingsState())
+        }
+        settingsWindowController?.present(section: section)
+    }
+
+    private func currentSettingsState() -> SettingsViewState {
+        let activeCount = notes.filter { !$0.isDone }.count
+        let doneCount = notes.count - activeCount
+        let pictureCount = notes.filter(\.isImageSticky).count
+        return SettingsViewState(
+            appVersion: updateManager.currentVersionString,
+            launchAtLoginStatus: SMAppService.mainApp.status,
+            stickiesVisible: stickiesVisible,
+            displayScale: displayTransform.scale,
+            isDisplayScaleIdentity: displayTransform.isIdentity,
+            totalStickyCount: notes.count,
+            activeStickyCount: activeCount,
+            doneStickyCount: doneCount,
+            pictureStickyCount: pictureCount,
+            drawingStrokeCount: drawingCanvas.strokes.count,
+            autoCheckUpdates: updateManager.isAutoCheckEnabled,
+            updateStatus: updateManager.status,
+            lastBackupMessage: lastBackupMessage
+        )
+    }
+
+    private func refreshSettingsWindow() {
+        settingsWindowController?.update(state: currentSettingsState())
+    }
+
+    private func setLaunchAtLogin(_ enabled: Bool) {
+        let service = SMAppService.mainApp
+        do {
+            if enabled {
+                if service.status == .requiresApproval {
+                    SMAppService.openSystemSettingsLoginItems()
+                } else {
+                    try service.register()
+                }
+            } else {
+                try service.unregister()
+            }
+        } catch {
+            NSApp.activate(ignoringOtherApps: true)
+            let alert = NSAlert()
+            alert.messageText = "Could not update Launch at Login"
+            alert.informativeText = "\(error.localizedDescription)\n\nMake sure you are running StickitToTheMax.app (ideally from /Applications)."
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "Open Login Items")
+            alert.addButton(withTitle: "OK")
+            if alert.runModal() == .alertFirstButtonReturn {
+                SMAppService.openSystemSettingsLoginItems()
+            }
+        }
+        refreshSettingsWindow()
+    }
+
+    private func setStickiesVisibility(_ visible: Bool) {
+        guard stickiesVisible != visible else { return }
+        stickiesVisible = visible
         if !stickiesVisible {
             setDrawingMode(false)
             clearSelection()
@@ -931,47 +956,223 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         rebuildStatusMenu()
     }
 
-    @objc private func handleToggleLaunchAtLogin() {
-        let service = SMAppService.mainApp
+    // MARK: - Backup Export & Import
+
+    private func handleExportBackup() {
+        store.saveImmediately(notes)
+        drawingStore.saveImmediately(drawingCanvas.strokes)
+
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSSavePanel()
+        panel.title = "Export StickitToTheMax Backup"
+        panel.message = "Choose where to save your stickies, pictures, and drawings."
+        panel.allowedContentTypes = [.zip]
+        panel.nameFieldStringValue = BackupArchive.defaultBackupFilename()
+        panel.canCreateDirectories = true
+
+        guard panel.runModal() == .OK, let destinationURL = panel.url else { return }
+
         do {
-            switch service.status {
-            case .enabled:
-                try service.unregister()
-            case .requiresApproval:
-                SMAppService.openSystemSettingsLoginItems()
-            case .notRegistered, .notFound:
-                try service.register()
-            @unknown default:
-                try service.register()
-            }
-        } catch {
-            NSApp.activate(ignoringOtherApps: true)
+            let summary = try BackupArchive.exportBackup(
+                notes: notes,
+                strokes: drawingCanvas.strokes,
+                imagesDirectoryURL: store.imagesDirectoryURL,
+                referenceCanvasFrame: referenceCanvasFrame,
+                appVersion: updateManager.currentVersionString,
+                to: destinationURL
+            )
+            let sizeText = ByteCountFormatter.string(fromByteCount: summary.archiveSizeBytes, countStyle: .file)
+            let details = "\(summary.stickyCount) \(summary.stickyCount == 1 ? "sticky" : "stickies"), \(summary.pictureCount) \(summary.pictureCount == 1 ? "picture" : "pictures"), and \(summary.drawingStrokeCount) \(summary.drawingStrokeCount == 1 ? "drawing stroke" : "drawing strokes") (\(sizeText))"
+            lastBackupMessage = "Last export: \(destinationURL.lastPathComponent) — \(details)."
+            refreshSettingsWindow()
+
             let alert = NSAlert()
-            alert.messageText = "Could not update Launch at Login"
-            alert.informativeText = "\(error.localizedDescription)\n\nMake sure you are running StickitToTheMax.app (ideally from /Applications)."
-            alert.alertStyle = .warning
-            alert.addButton(withTitle: "Open Login Items")
+            alert.messageText = "Backup Exported"
+            alert.informativeText = "Saved \(details) to \(destinationURL.lastPathComponent)."
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: "Show in Finder")
             alert.addButton(withTitle: "OK")
             if alert.runModal() == .alertFirstButtonReturn {
-                SMAppService.openSystemSettingsLoginItems()
+                NSWorkspace.shared.activateFileViewerSelecting([destinationURL])
+            }
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Export Failed"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
+    private func handleImportBackup() {
+        setDrawingMode(false)
+        NSApp.activate(ignoringOtherApps: true)
+
+        let panel = NSOpenPanel()
+        panel.title = "Import StickitToTheMax Backup"
+        panel.message = "Select a StickitToTheMax .zip backup archive exported from another computer."
+        panel.allowedContentTypes = [.zip]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+
+        guard panel.runModal() == .OK, let archiveURL = panel.url else { return }
+
+        let contents: BackupContents
+        do {
+            contents = try BackupArchive.readBackup(from: archiveURL)
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Import Failed"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return
+        }
+
+        let summaryLine = "\(contents.notes.count) \(contents.notes.count == 1 ? "sticky" : "stickies"), \(contents.images.count) \(contents.images.count == 1 ? "picture" : "pictures"), and \(contents.strokes.count) \(contents.strokes.count == 1 ? "drawing stroke" : "drawing strokes")"
+
+        let mode: BackupImportMode
+        if notes.isEmpty && drawingCanvas.strokes.isEmpty {
+            mode = .replace
+        } else {
+            let alert = NSAlert()
+            alert.messageText = "Import Backup?"
+            alert.informativeText = "\(archiveURL.lastPathComponent) contains \(summaryLine).\n\nWould you like to replace your current workspace or merge the imported content into it?"
+            alert.alertStyle = .informational
+            alert.addButton(withTitle: "Replace Current")
+            alert.addButton(withTitle: "Merge")
+            alert.addButton(withTitle: "Cancel")
+
+            let response = alert.runModal()
+            switch response {
+            case .alertFirstButtonReturn:
+                mode = .replace
+            case .alertSecondButtonReturn:
+                mode = .merge
+            default:
+                return
             }
         }
+
+        do {
+            let result = try BackupArchive.applyImport(
+                contents: contents,
+                mode: mode,
+                existingNotes: notes,
+                existingStrokes: drawingCanvas.strokes,
+                existingReferenceCanvasFrame: referenceCanvasFrame,
+                stickyStore: store,
+                drawingStore: drawingStore
+            )
+            reloadWorkspaceAfterImport(result)
+            let modeLabel = mode == .replace ? "Replaced workspace with" : "Merged"
+            lastBackupMessage = "\(modeLabel) \(archiveURL.lastPathComponent) (\(summaryLine))."
+            refreshSettingsWindow()
+
+            let doneAlert = NSAlert()
+            doneAlert.messageText = "Backup Imported"
+            doneAlert.informativeText = "\(modeLabel) \(summaryLine)."
+            doneAlert.alertStyle = .informational
+            doneAlert.addButton(withTitle: "OK")
+            doneAlert.runModal()
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Import Failed"
+            alert.informativeText = error.localizedDescription
+            alert.alertStyle = .warning
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
+    private func reloadWorkspaceAfterImport(_ result: BackupImportResult) {
+        clearSelection()
+        finishMarqueeIfActive()
+
+        for controller in controllers.values {
+            controller.window?.orderOut(nil)
+            controller.close()
+        }
+        controllers.removeAll()
+
+        notes = result.notes
+        if let importedRef = result.referenceCanvasFrame, importedRef.width > 100, importedRef.height > 100 {
+            saveReferenceCanvasFrame(importedRef)
+        } else {
+            referenceCanvasFrame = nil
+            UserDefaults.standard.removeObject(forKey: Self.referenceCanvasDefaultsKey)
+        }
+
+        stickiesVisible = true
+        displayTransform = computeDisplayTransform(notes: notes, strokes: result.strokes)
+        updateReferenceCanvasFrameIfIdentity(notes: notes, strokes: result.strokes)
+        let clampBounds = displayTransform.isIdentity ? nil : referenceCanvasFrame
+
+        for note in notes {
+            spawnController(for: note, focus: false)
+        }
+        drawingCanvas.canonicalClampBounds = clampBounds
+        drawingCanvas.syncFrameToScreens()
+        drawingCanvas.displayTransform = displayTransform
+        drawingCanvas.setStrokes(result.strokes)
+        drawingCanvas.setVisible(true)
         rebuildStatusMenu()
     }
 
-    @objc private func handleCheckForUpdates() {
-        updateManager.checkForUpdates(userInitiated: true)
-    }
-
-    @objc private func handleToggleAutoCheckForUpdates() {
-        updateManager.isAutoCheckEnabled.toggle()
-        rebuildStatusMenu()
+    @objc private func handleToggleVisibility() {
+        setStickiesVisibility(!stickiesVisible)
     }
 
     @objc private func handleQuit() {
         store.saveImmediately(notes)
         drawingStore.saveImmediately(drawingCanvas.strokes)
         NSApp.terminate(nil)
+    }
+
+    // MARK: - SettingsWindowControllerDelegate
+
+    func settingsDidToggleLaunchAtLogin(_ enabled: Bool) {
+        setLaunchAtLogin(enabled)
+    }
+
+    func settingsDidRequestOpenLoginItems() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    func settingsDidToggleStickiesVisible(_ visible: Bool) {
+        setStickiesVisibility(visible)
+    }
+
+    func settingsDidRequestResetLayoutScale() {
+        handleResetLayoutScale()
+    }
+
+    func settingsDidRequestExportBackup() {
+        handleExportBackup()
+    }
+
+    func settingsDidRequestImportBackup() {
+        handleImportBackup()
+    }
+
+    func settingsDidRequestDeleteDoneStickies() {
+        handleDeleteAllDone()
+    }
+
+    func settingsDidRequestClearAllDrawings() {
+        handleClearAllDrawings()
+    }
+
+    func settingsDidToggleAutoCheckUpdates(_ enabled: Bool) {
+        updateManager.isAutoCheckEnabled = enabled
+        refreshSettingsWindow()
+    }
+
+    func settingsDidRequestCheckForUpdates() {
+        updateManager.checkForUpdates(userInitiated: true)
     }
 
     // MARK: - StickyWindowControllerDelegate
