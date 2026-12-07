@@ -4,12 +4,14 @@ import ServiceManagement
 enum SettingsSection: Int, CaseIterable {
     case general
     case backup
+    case agents
     case updates
 
     var title: String {
         switch self {
         case .general: return "General"
         case .backup:  return "Backup & Transfer"
+        case .agents:  return "AI Agents"
         case .updates: return "Updates"
         }
     }
@@ -18,6 +20,7 @@ enum SettingsSection: Int, CaseIterable {
         switch self {
         case .general: return "slider.horizontal.3"
         case .backup:  return "archivebox"
+        case .agents:  return "sparkles"
         case .updates: return "arrow.triangle.2.circlepath"
         }
     }
@@ -37,6 +40,10 @@ struct SettingsViewState {
     var autoCheckUpdates: Bool
     var updateStatus: UpdateStatus
     var lastBackupMessage: String?
+    var agentBridgeEnabled: Bool
+    var agentBridgeListening: Bool
+    var mcpConfigJSON: String
+    var agentSocketPath: String
 }
 
 protocol SettingsWindowControllerDelegate: AnyObject {
@@ -50,6 +57,8 @@ protocol SettingsWindowControllerDelegate: AnyObject {
     func settingsDidRequestClearAllDrawings()
     func settingsDidToggleAutoCheckUpdates(_ enabled: Bool)
     func settingsDidRequestCheckForUpdates()
+    func settingsDidToggleAgentBridge(_ enabled: Bool)
+    func settingsDidCopyMCPConfig()
 }
 
 // MARK: - Theme Palette (matches dark macOS Settings design)
@@ -107,6 +116,11 @@ final class SettingsWindowController: NSWindowController {
     private var autoCheckSwitch: NSSwitch?
     private var updateStatusSubtitle: NSTextField?
     private var checkUpdatesButton: SettingsActionButton?
+
+    private var agentBridgeSwitch: NSSwitch?
+    private var agentBridgeSubtitle: NSTextField?
+    private var copyMCPButton: SettingsActionButton?
+    private var mcpConfigLabel: NSTextField?
 
     init(state: SettingsViewState) {
         self.state = state
@@ -331,12 +345,18 @@ final class SettingsWindowController: NSWindowController {
         autoCheckSwitch = nil
         updateStatusSubtitle = nil
         checkUpdatesButton = nil
+        agentBridgeSwitch = nil
+        agentBridgeSubtitle = nil
+        copyMCPButton = nil
+        mcpConfigLabel = nil
 
         switch selectedSection {
         case .general:
             buildGeneralSection()
         case .backup:
             buildBackupSection()
+        case .agents:
+            buildAgentsSection()
         case .updates:
             buildUpdatesSection()
         }
@@ -488,6 +508,89 @@ final class SettingsWindowController: NSWindowController {
         addFullWidth(cleanupCard)
     }
 
+    private func buildAgentsSection() {
+        let bridgeSwitch = NSSwitch()
+        bridgeSwitch.target = self
+        bridgeSwitch.action = #selector(handleAgentBridgeSwitch(_:))
+        self.agentBridgeSwitch = bridgeSwitch
+
+        let (bridgeRow, bridgeSub) = makeRow(
+            symbol: "bolt.horizontal.circle",
+            title: "Enable live AI agent bridge",
+            subtitle: "Allow local MCP and CLI tools to read, edit, and arrange stickies in real time",
+            accessory: bridgeSwitch
+        )
+        self.agentBridgeSubtitle = bridgeSub
+
+        let copyBtn = SettingsActionButton(title: "Copy Config", style: .primary) { [weak self] in
+            guard let self else { return }
+            self.delegate?.settingsDidCopyMCPConfig()
+            self.copyMCPButton?.titleText = "Copied!"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
+                self?.copyMCPButton?.titleText = "Copy Config"
+            }
+        }
+        self.copyMCPButton = copyBtn
+
+        let (mcpRow, _) = makeRow(
+            symbol: "puzzlepiece.extension",
+            title: "MCP Server (stdio)",
+            subtitle: "Paste into Claude Desktop, Cursor, Antigravity, or Claude Code — launched automatically on demand",
+            accessory: copyBtn
+        )
+
+        let bridgeCard = SettingsCardView(rows: [bridgeRow, mcpRow])
+        addFullWidth(bridgeCard)
+
+        addSectionHeader("MCP Configuration Snippet")
+
+        let snippetContainer = NSView()
+        snippetContainer.translatesAutoresizingMaskIntoConstraints = false
+        let snippetLabel = NSTextField(wrappingLabelWithString: state.mcpConfigJSON)
+        snippetLabel.font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        snippetLabel.textColor = SettingsTheme.primaryText
+        snippetLabel.isSelectable = true
+        snippetLabel.translatesAutoresizingMaskIntoConstraints = false
+        snippetContainer.addSubview(snippetLabel)
+        self.mcpConfigLabel = snippetLabel
+
+        NSLayoutConstraint.activate([
+            snippetLabel.leadingAnchor.constraint(equalTo: snippetContainer.leadingAnchor, constant: 16),
+            snippetLabel.trailingAnchor.constraint(equalTo: snippetContainer.trailingAnchor, constant: -16),
+            snippetLabel.topAnchor.constraint(equalTo: snippetContainer.topAnchor, constant: 12),
+            snippetLabel.bottomAnchor.constraint(equalTo: snippetContainer.bottomAnchor, constant: -12),
+        ])
+
+        let snippetCard = SettingsCardView(rows: [snippetContainer])
+        addFullWidth(snippetCard)
+
+        addSectionHeader("CLI Subcommands")
+
+        let cliContainer = NSView()
+        cliContainer.translatesAutoresizingMaskIntoConstraints = false
+        let cliExamples = """
+        \(MCPConfigHelper.currentExecutablePath()) --cli workspace
+        \(MCPConfigHelper.currentExecutablePath()) --cli add --title "Sprint" --body "Review PR" --color blue
+        \(MCPConfigHelper.currentExecutablePath()) --cli arrange columns_by_color
+        """
+        let cliLabel = NSTextField(wrappingLabelWithString: cliExamples)
+        cliLabel.font = NSFont.monospacedSystemFont(ofSize: 10.5, weight: .regular)
+        cliLabel.textColor = SettingsTheme.secondaryText
+        cliLabel.isSelectable = true
+        cliLabel.translatesAutoresizingMaskIntoConstraints = false
+        cliContainer.addSubview(cliLabel)
+
+        NSLayoutConstraint.activate([
+            cliLabel.leadingAnchor.constraint(equalTo: cliContainer.leadingAnchor, constant: 16),
+            cliLabel.trailingAnchor.constraint(equalTo: cliContainer.trailingAnchor, constant: -16),
+            cliLabel.topAnchor.constraint(equalTo: cliContainer.topAnchor, constant: 12),
+            cliLabel.bottomAnchor.constraint(equalTo: cliContainer.bottomAnchor, constant: -12),
+        ])
+
+        let cliCard = SettingsCardView(rows: [cliContainer])
+        addFullWidth(cliCard)
+    }
+
     private func buildUpdatesSection() {
         let autoSwitch = NSSwitch()
         autoSwitch.target = self
@@ -587,6 +690,17 @@ final class SettingsWindowController: NSWindowController {
             ? "\(state.drawingStrokeCount) drawing \(state.drawingStrokeCount == 1 ? "stroke" : "strokes") on wallpaper"
             : "No drawings on wallpaper"
         clearDrawingsButton?.isEnabled = state.drawingStrokeCount > 0
+
+        // AI Agents controls
+        agentBridgeSwitch?.state = state.agentBridgeEnabled ? .on : .off
+        if state.agentBridgeEnabled {
+            agentBridgeSubtitle?.stringValue = state.agentBridgeListening
+                ? "Active — listening on local user-only socket (live updates enabled)"
+                : "Enabled — starting local socket listener…"
+        } else {
+            agentBridgeSubtitle?.stringValue = "Disabled — MCP & CLI will still work via disk fallback when invoked"
+        }
+        mcpConfigLabel?.stringValue = state.mcpConfigJSON
 
         // Updates controls
         autoCheckSwitch?.state = state.autoCheckUpdates ? .on : .off
@@ -714,6 +828,10 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func handleAutoCheckSwitch(_ sender: NSSwitch) {
         delegate?.settingsDidToggleAutoCheckUpdates(sender.state == .on)
+    }
+
+    @objc private func handleAgentBridgeSwitch(_ sender: NSSwitch) {
+        delegate?.settingsDidToggleAgentBridge(sender.state == .on)
     }
 
     @objc private func handleFooterStatusClicked() {

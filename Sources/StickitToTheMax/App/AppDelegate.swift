@@ -16,6 +16,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
 
     // Wallpaper drawing & multi-monitor layout state
     private static let referenceCanvasDefaultsKey = "StickitToTheMax.referenceCanvasFrame"
+    private static let agentBridgeEnabledDefaultsKey = "StickitToTheMax.agentBridgeEnabled"
     private let drawingCanvas = DrawingCanvasOverlay()
     private let drawingToolbar = DrawingToolbarWindow()
     private var displayTransform: CanvasTransform = .identity
@@ -23,6 +24,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     private var screenRefreshWorkItems: [DispatchWorkItem] = []
     private var drawHotKeyRef: EventHotKeyRef?
     private var hotKeyHandlerRef: EventHandlerRef?
+    private var agentIPCServer: AgentIPCServer?
+    private lazy var agentRouter = WorkspaceCommandRouter(backend: self)
 
     // Multi-selection & group drag/resize state
     private var selectedIDs: Set<UUID> = []
@@ -54,10 +57,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
         scheduleDisplayTransformRefreshes(delays: [0.4, 1.5])
         installDesktopMarqueeMonitor()
         registerDrawingHotKey()
+        startAgentBridgeIfEnabled()
         updateManager.startIfAutoCheckEnabled()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        stopAgentBridge()
         cancelScheduledDisplayRefreshes()
         unregisterDrawingHotKey()
         if let globalMouseMonitor {
@@ -902,7 +907,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
             drawingStrokeCount: drawingCanvas.strokes.count,
             autoCheckUpdates: updateManager.isAutoCheckEnabled,
             updateStatus: updateManager.status,
-            lastBackupMessage: lastBackupMessage
+            lastBackupMessage: lastBackupMessage,
+            agentBridgeEnabled: isAgentBridgeEnabled,
+            agentBridgeListening: agentIPCServer?.isListening ?? false,
+            mcpConfigJSON: MCPConfigHelper.mcpConfigJSON(),
+            agentSocketPath: AgentIPCPaths.defaultSocketURL.path
         )
     }
 
@@ -1173,6 +1182,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
 
     func settingsDidRequestCheckForUpdates() {
         updateManager.checkForUpdates(userInitiated: true)
+    }
+
+    func settingsDidToggleAgentBridge(_ enabled: Bool) {
+        isAgentBridgeEnabled = enabled
+        if enabled {
+            startAgentBridgeIfEnabled()
+        } else {
+            stopAgentBridge()
+        }
+        refreshSettingsWindow()
+    }
+
+    func settingsDidCopyMCPConfig() {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(MCPConfigHelper.mcpConfigJSON(), forType: .string)
     }
 
     // MARK: - StickyWindowControllerDelegate
@@ -1456,7 +1481,323 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, Sticky
     }
 
     func updateManagerWillRelaunchForUpdate() {
+        stopAgentBridge()
         store.saveImmediately(notes)
         drawingStore.saveImmediately(drawingCanvas.strokes)
+    }
+
+    // MARK: - AI Agent IPC Bridge
+
+    private var isAgentBridgeEnabled: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: Self.agentBridgeEnabledDefaultsKey) == nil {
+                return true
+            }
+            return UserDefaults.standard.bool(forKey: Self.agentBridgeEnabledDefaultsKey)
+        }
+        set {
+            UserDefaults.standard.set(newValue, forKey: Self.agentBridgeEnabledDefaultsKey)
+        }
+    }
+
+    private func startAgentBridgeIfEnabled() {
+        guard isAgentBridgeEnabled else { return }
+        if agentIPCServer == nil {
+            agentIPCServer = AgentIPCServer { [weak self] request in
+                guard let self else {
+                    return .failure("StickitToTheMax is shutting down.")
+                }
+                if Thread.isMainThread {
+                    return self.agentRouter.handle(request)
+                }
+                return DispatchQueue.main.sync {
+                    self.agentRouter.handle(request)
+                }
+            }
+        }
+        agentIPCServer?.start()
+        refreshSettingsWindow()
+    }
+
+    private func stopAgentBridge() {
+        agentIPCServer?.stop()
+    }
+}
+
+// MARK: - WorkspaceBackend (Live App)
+
+extension AppDelegate: WorkspaceBackend {
+    var modeName: String { "live_app" }
+
+    private var activeCanonicalCanvasBounds: NSRect {
+        if let ref = referenceCanvasFrame, ref.width > 100, ref.height > 100 {
+            return ref
+        }
+        return (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    }
+
+    func getWorkspace(includeStrokes: Bool) -> WorkspaceSnapshot {
+        let screens = NSScreen.screens
+        let canvas = CanvasInfo(
+            referenceCanvasFrame: referenceCanvasFrame.map { StickyFrame(rect: $0) },
+            screenFrames: screens.map { StickyFrame(rect: $0.frame) },
+            visibleScreenFrames: screens.map { StickyFrame(rect: $0.visibleFrame) },
+            displayScale: Double(displayTransform.scale),
+            isDisplayScaleIdentity: displayTransform.isIdentity,
+            stickiesVisible: stickiesVisible,
+            isLiveApp: true
+        )
+        let drawings = includeStrokes
+            ? drawingCanvas.strokes.map { DrawingInfo(stroke: $0, includePoints: true) }
+            : nil
+        return WorkspaceSnapshot(
+            canvas: canvas,
+            stickies: notes,
+            drawingCount: drawingCanvas.strokes.count,
+            drawings: drawings
+        )
+    }
+
+    func listStickies(filter: ListStickiesFilter) -> [StickyNote] {
+        DiskWorkspaceBackend.filterNotes(notes, filter: filter)
+    }
+
+    func getSticky(id: UUID) -> StickyNote? {
+        notes.first { $0.id == id }
+    }
+
+    func createSticky(_ params: CreateStickyParams) throws -> StickyNote {
+        let frame: StickyFrame
+        if let explicit = params.frame {
+            let clampedSize = CanvasTransform.clampedStickySize(explicit.nsRect.size)
+            var rect = NSRect(
+                x: CGFloat(explicit.x),
+                y: CGFloat(explicit.y),
+                width: clampedSize.width,
+                height: clampedSize.height
+            )
+            if !displayTransform.isIdentity, let refBounds = referenceCanvasFrame {
+                rect = CanvasTransform.clampRect(rect, inside: refBounds)
+            }
+            frame = StickyFrame(rect: rect)
+        } else {
+            let nearNote = params.nearID.flatMap { id in notes.first(where: { $0.id == id }) }
+            frame = nextPlacementFrame(near: nearNote)
+        }
+
+        let note = StickyNote(
+            title: params.title,
+            body: params.body,
+            color: params.color,
+            isDone: params.isDone,
+            fontSize: params.fontSize ?? StickyNote.defaultFontSize,
+            frame: frame
+        )
+        notes.append(note)
+        stickiesVisible = true
+        clearSelection()
+        spawnController(for: note, focus: false)
+        store.saveImmediately(notes)
+        rebuildStatusMenu()
+        return note
+    }
+
+    func createPictureSticky(_ params: CreatePictureStickyParams) throws -> StickyNote {
+        let sourceURL = URL(fileURLWithPath: (params.imagePath as NSString).expandingTildeInPath)
+        guard FileManager.default.fileExists(atPath: sourceURL.path) else {
+            throw WorkspaceCommandError.notFound("Image file not found: \(sourceURL.path)")
+        }
+        guard let image = NSImage(contentsOf: sourceURL) else {
+            throw WorkspaceCommandError.invalidParameter("File is not a valid image: \(sourceURL.path)")
+        }
+        let filename = try store.importImage(from: sourceURL)
+        let title = params.title ?? sourceURL.deletingPathExtension().lastPathComponent
+
+        let frame: StickyFrame
+        if let explicit = params.frame {
+            let clampedSize = CanvasTransform.clampedStickySize(explicit.nsRect.size)
+            var rect = NSRect(
+                x: CGFloat(explicit.x),
+                y: CGFloat(explicit.y),
+                width: clampedSize.width,
+                height: clampedSize.height
+            )
+            if !displayTransform.isIdentity, let refBounds = referenceCanvasFrame {
+                rect = CanvasTransform.clampRect(rect, inside: refBounds)
+            }
+            frame = StickyFrame(rect: rect)
+        } else {
+            let screenFrame = (NSScreen.screens.first ?? NSScreen.main)?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+            let canonicalSize = StickyGeometry.initialImageStickySize(imageSize: image.size)
+            let displayWidth = max(120, canonicalSize.width * displayTransform.scale)
+            let displayHeight = max(90, canonicalSize.height * displayTransform.scale)
+            let offset = CGFloat(notes.count % 8) * 26
+            var origin = NSPoint(
+                x: screenFrame.midX - displayWidth / 2 + offset,
+                y: screenFrame.midY - displayHeight / 2 - offset
+            )
+            origin.x = min(max(origin.x, screenFrame.minX + 16), screenFrame.maxX - displayWidth - 16)
+            origin.y = min(max(origin.y, screenFrame.minY + 16), screenFrame.maxY - displayHeight - 16)
+            let displayCenter = NSPoint(x: origin.x + displayWidth * 0.5, y: origin.y + displayHeight * 0.5)
+            let canonicalCenter = displayTransform.invert(displayCenter)
+            var canonicalRect = NSRect(
+                x: canonicalCenter.x - canonicalSize.width * 0.5,
+                y: canonicalCenter.y - canonicalSize.height * 0.5,
+                width: canonicalSize.width,
+                height: canonicalSize.height
+            )
+            if !displayTransform.isIdentity, let refBounds = referenceCanvasFrame {
+                canonicalRect = CanvasTransform.clampRect(canonicalRect, inside: refBounds)
+            }
+            frame = StickyFrame(rect: canonicalRect)
+        }
+
+        let note = StickyNote(
+            title: title,
+            body: "",
+            color: params.color,
+            imageFilename: filename,
+            frame: frame
+        )
+        notes.append(note)
+        stickiesVisible = true
+        clearSelection()
+        spawnController(for: note, focus: false)
+        store.saveImmediately(notes)
+        rebuildStatusMenu()
+        return note
+    }
+
+    func updateSticky(_ params: UpdateStickyParams) throws -> StickyNote {
+        guard let idx = notes.firstIndex(where: { $0.id == params.id }) else {
+            throw WorkspaceCommandError.notFound("Sticky not found: \(params.id.uuidString)")
+        }
+        var updated = notes[idx]
+        if let title = params.title { updated.title = title }
+        if let body = params.body { updated.body = body }
+        if let color = params.color { updated.color = color }
+        if let isDone = params.isDone { updated.isDone = isDone }
+        if let fontSize = params.fontSize { updated.fontSize = StickyNote.clampedFontSize(fontSize) }
+        if params.x != nil || params.y != nil || params.width != nil || params.height != nil {
+            let cur = updated.frame
+            let clampedSize = CanvasTransform.clampedStickySize(NSSize(
+                width: CGFloat(params.width ?? cur.width),
+                height: CGFloat(params.height ?? cur.height)
+            ))
+            var rect = NSRect(
+                x: CGFloat(params.x ?? cur.x),
+                y: CGFloat(params.y ?? cur.y),
+                width: clampedSize.width,
+                height: clampedSize.height
+            )
+            if !displayTransform.isIdentity, let refBounds = referenceCanvasFrame {
+                rect = CanvasTransform.clampRect(rect, inside: refBounds)
+            }
+            updated.frame = StickyFrame(rect: rect)
+        }
+        updated.updatedAt = Date()
+        notes[idx] = updated
+
+        if let controller = controllers[updated.id] {
+            controller.replaceNote(updated)
+            controller.applyDisplayTransform(displayTransform)
+        }
+        store.saveImmediately(notes)
+        rebuildStatusMenu()
+        return updated
+    }
+
+    func deleteStickies(ids: [UUID]) -> [UUID] {
+        let idSet = Set(ids)
+        var deleted: [UUID] = []
+        for note in notes where idSet.contains(note.id) {
+            selectedIDs.remove(note.id)
+            store.deleteImage(filename: note.imageFilename)
+            if let controller = controllers.removeValue(forKey: note.id) {
+                controller.window?.orderOut(nil)
+                controller.close()
+            }
+            deleted.append(note.id)
+        }
+        if !deleted.isEmpty {
+            notes.removeAll { idSet.contains($0.id) }
+            store.saveImmediately(notes)
+            rebuildStatusMenu()
+        }
+        return deleted
+    }
+
+    func deleteDoneStickies() -> [UUID] {
+        let doneIDs = notes.filter(\.isDone).map(\.id)
+        return deleteStickies(ids: doneIDs)
+    }
+
+    func arrangeStickies(_ params: ArrangeParams) throws -> [StickyNote] {
+        let clampBounds = displayTransform.isIdentity ? nil : referenceCanvasFrame
+        let updated = try StickyLayoutEngine.arrange(
+            notes: notes,
+            params: params,
+            canvasBounds: activeCanonicalCanvasBounds,
+            clampBounds: clampBounds
+        )
+        notes = updated
+        for note in notes {
+            if let controller = controllers[note.id] {
+                controller.replaceNote(note)
+                controller.applyDisplayTransform(displayTransform)
+            }
+        }
+        store.saveImmediately(notes)
+        rebuildStatusMenu()
+        return notes
+    }
+
+    func applyStickiesVisibility(_ visible: Bool) -> Bool {
+        setStickiesVisibility(visible)
+        return stickiesVisible
+    }
+
+    func listDrawings(includePoints: Bool) -> [DrawingInfo] {
+        drawingCanvas.strokes.map { DrawingInfo(stroke: $0, includePoints: includePoints) }
+    }
+
+    func addDrawingStroke(_ params: AddDrawingParams) throws -> DrawingStroke {
+        let clampedPoints: [DrawingPoint]
+        if !displayTransform.isIdentity, let refBounds = referenceCanvasFrame {
+            clampedPoints = params.points.map { pt in
+                DrawingPoint(point: CanvasTransform.clampPoint(pt.nsPoint, inside: refBounds))
+            }
+        } else {
+            clampedPoints = params.points
+        }
+        let stroke = DrawingStroke(points: clampedPoints, color: params.color, lineWidth: params.lineWidth)
+        var allStrokes = drawingCanvas.strokes
+        allStrokes.append(stroke)
+        drawingCanvas.setStrokes(allStrokes)
+        drawingStore.saveImmediately(allStrokes)
+        syncDrawingToolbarState()
+        rebuildStatusMenu()
+        return stroke
+    }
+
+    func deleteDrawings(ids: [UUID]?, clearAll: Bool) -> Int {
+        var allStrokes = drawingCanvas.strokes
+        let before = allStrokes.count
+        if clearAll {
+            allStrokes.removeAll()
+        } else if let ids {
+            let idSet = Set(ids)
+            allStrokes.removeAll { idSet.contains($0.id) }
+        }
+        let removed = before - allStrokes.count
+        if removed > 0 {
+            drawingCanvas.setStrokes(allStrokes)
+            drawingStore.saveImmediately(allStrokes)
+            syncDrawingToolbarState()
+            rebuildStatusMenu()
+        }
+        return removed
     }
 }
