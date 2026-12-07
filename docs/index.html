@@ -4,9 +4,9 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>StickitToTheMax — Wallpaper-Pinned Stickies for macOS</title>
-  <meta name="description" content="A featherweight native macOS app for pinning color-coded to-do stickies, pictures, and freehand drawings directly to your desktop wallpaper. Built with pure Swift &amp; AppKit." />
+  <meta name="description" content="A featherweight native macOS app for pinning color-coded to-do stickies, pictures, and freehand drawings directly to your desktop wallpaper—with ZIP backups and a built-in MCP server for AI agents." />
   <meta property="og:title" content="StickitToTheMax — Wallpaper-Pinned Stickies for macOS" />
-  <meta property="og:description" content="Stickies, pictures, and freehand drawings pinned strictly to your macOS wallpaper. Pure Swift &amp; AppKit, multi-select, pen &amp; stroke eraser, and Launch at Login." />
+  <meta property="og:description" content="Stickies, pictures, and freehand drawings pinned strictly to your macOS wallpaper. Pure Swift &amp; AppKit, ZIP Backup &amp; Transfer, and built-in MCP Server &amp; CLI for AI agents." />
   <meta property="og:image" content="hero.jpg" />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect x='6' y='6' width='52' height='52' rx='12' fill='%23FFF2AD' stroke='%23D6BA45' stroke-width='3'/%3E%3Cpath d='M6 18a12 12 0 0 1 12-12h28a12 12 0 0 1 12 12v6H6v-6z' fill='%23F7E073'/%3E%3Crect x='23' y='10' width='18' height='3' rx='1.5' fill='%23B89A2E'/%3E%3Cpath d='M18 36h28M18 45h20' stroke='%23292524' stroke-width='3.5' stroke-linecap='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="styles.css" />
@@ -41,22 +41,22 @@
       <div class="hero-copy">
         <div class="pill-badge">
           <span class="dot"></span>
-          v1.1.0 &middot; Native macOS 13+ &middot; Pure Swift &amp; AppKit
+          v1.2.0 &middot; Native macOS 13+ &middot; Pure Swift &amp; AppKit
         </div>
         <h1>Stickies that actually<br /><span class="accent-text">stick to your wallpaper.</span></h1>
         <p class="hero-sub">
-          Pin color-coded to-do stickies, resizable pictures, and freehand drawings strictly to the macOS desktop layer—always behind your open apps, always there when you show your desktop, and light enough to forget it’s running.
+          Pin color-coded to-do stickies, resizable pictures, and freehand drawings strictly to the macOS desktop layer—with one-click ZIP backups and a built-in MCP server &amp; CLI so AI agents can read, create, and arrange your board live.
         </p>
         <div class="hero-actions">
-          <a class="btn btn-primary" href="https://github.com/flup-repo/StickitToTheMax/releases/download/v1.1.0/StickitToTheMax-1.1.0.dmg">
+          <a class="btn btn-primary" href="https://github.com/flup-repo/StickitToTheMax/releases/download/v1.2.0/StickitToTheMax-1.2.0.dmg">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            Download v1.1.0 (.dmg)
+            Download v1.2.0 (.dmg)
           </a>
           <a class="btn btn-secondary" href="#demo">Try Interactive Demo</a>
         </div>
         <div class="hero-stats">
           <div class="stat">
-            <span class="stat-value">517 KB</span>
+            <span class="stat-value">824 KB</span>
             <span class="stat-label">DMG installer</span>
           </div>
           <div class="stat-divider"></div>
@@ -252,12 +252,28 @@
           <p>Drag a selection box on the wallpaper or <code>⌘+Click</code> stickies to move, resize, and adjust font sizes together in lockstep.</p>
         </article>
 
+        <article class="card card-wide">
+          <div class="card-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z"/></svg>
+          </div>
+          <h3>Native AI Agents: Built-in MCP Server &amp; CLI</h3>
+          <p>Connect Antigravity, Claude Desktop, Claude Code, or Cursor with zero extra runtimes using <code>StickitToTheMax --mcp</code> (13 tools + live Unix socket IPC with automatic disk fallback) or script your board directly with <code>--cli</code>. Read everything, add/update/delete stickies, draw on the wallpaper, and auto-arrange into grids or color columns—with one-click <strong>Copy Config</strong> in <strong>Settings &rarr; AI Agents</strong>.</p>
+        </article>
+
+        <article class="card">
+          <div class="card-icon">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 8v13H3V8"/><path d="M1 3h22v5H1z"/><path d="M10 12h4"/></svg>
+          </div>
+          <h3>Settings &amp; ZIP Backup Transfer</h3>
+          <p>Manage Launch at Login, updates, AI Agents, and workspace cleanup from a dedicated dark-mode Settings window (<code>⌘,</code>). Export all stickies, pictures, and drawings to a compact <code>.zip</code> archive and restore or merge on another Mac.</p>
+        </article>
+
         <article class="card">
           <div class="card-icon">
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg>
           </div>
           <h3>Auto-Updates, Restart Sync &amp; Launch at Login</h3>
-          <p>Stickies, sizes, and drawings stay locked in place across macOS restarts, wake, and monitor switches without breaking arrow alignment. Update to new DMG releases directly from the menu bar, and toggle <strong>Launch at Login</strong> via native <code>SMAppService</code>.</p>
+          <p>Stickies, sizes, and drawings stay locked in place across macOS restarts, wake, and monitor switches without breaking arrow alignment. Update to new DMG releases directly from Settings, and toggle <strong>Launch at Login</strong> via native <code>SMAppService</code>.</p>
         </article>
       </div>
     </section>
@@ -269,6 +285,10 @@
         <h2>Keyboard shortcuts &amp; gestures</h2>
       </div>
       <div class="shortcuts-grid">
+        <div class="shortcut-item">
+          <div class="keys"><kbd>⌘</kbd><kbd>,</kbd></div>
+          <span>Open Settings (Backup, AI Agents, Updates)</span>
+        </div>
         <div class="shortcut-item">
           <div class="keys"><kbd>⌥</kbd><kbd>⇧</kbd><kbd>D</kbd></div>
           <span>Toggle wallpaper drawing mode</span>
@@ -316,15 +336,15 @@
     <section id="install" class="section container">
       <div class="download-box">
         <div class="download-main">
-          <span class="eyebrow">Release v1.1.0 &middot; Free &amp; Open Source</span>
+          <span class="eyebrow">Release v1.2.0 &middot; Free &amp; Open Source</span>
           <h2>Download for macOS</h2>
           <p>Install in seconds with the ready-to-use DMG—no Xcode, no Terminal required. Requires macOS 13.0 or later.</p>
           <div class="download-actions">
-            <a class="btn btn-primary" href="https://github.com/flup-repo/StickitToTheMax/releases/download/v1.1.0/StickitToTheMax-1.1.0.dmg">
+            <a class="btn btn-primary" href="https://github.com/flup-repo/StickitToTheMax/releases/download/v1.2.0/StickitToTheMax-1.2.0.dmg">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              Download StickitToTheMax-1.1.0.dmg
+              Download StickitToTheMax-1.2.0.dmg
             </a>
-            <a class="btn btn-ghost" href="https://github.com/flup-repo/StickitToTheMax/releases/tag/v1.1.0" target="_blank" rel="noopener">
+            <a class="btn btn-ghost" href="https://github.com/flup-repo/StickitToTheMax/releases/tag/v1.2.0" target="_blank" rel="noopener">
               Release Notes
             </a>
           </div>
@@ -336,7 +356,7 @@
             <span class="step-num">1</span>
             <div>
               <strong>Download the DMG</strong>
-              <p>Grab the lightweight <code>StickitToTheMax-1.1.0.dmg</code> installer above.</p>
+              <p>Grab the lightweight <code>StickitToTheMax-1.2.0.dmg</code> installer above.</p>
             </div>
           </li>
           <li>
@@ -349,8 +369,8 @@
           <li>
             <span class="step-num">3</span>
             <div>
-              <strong>Launch, Auto-Start &amp; Auto-Update</strong>
-              <p>Click the menu bar note icon to enable <strong>Launch at Login</strong> and optional <strong>Automatically Check for Updates</strong>.</p>
+              <strong>Launch, Configure &amp; Connect AI Agents</strong>
+              <p>Open <strong>Settings… (<code>⌘,</code>)</strong> from the menu bar to enable <strong>Launch at Login</strong>, export ZIP backups, or copy the <strong>MCP Server</strong> config.</p>
             </div>
           </li>
         </ol>
@@ -373,7 +393,7 @@
             <pre><code id="install-code">git clone https://github.com/flup-repo/StickitToTheMax.git
 cd StickitToTheMax
 ./scripts/create-dmg.sh
-open build/StickitToTheMax-1.1.0.dmg</code></pre>
+open build/StickitToTheMax-1.2.0.dmg</code></pre>
           </div>
         </div>
       </details>

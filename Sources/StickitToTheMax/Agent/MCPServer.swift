@@ -28,7 +28,7 @@ public final class MCPServer {
 
     public init(
         executor: AgentCommandExecutor = AgentCommandExecutor(),
-        serverVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
+        serverVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.2.0"
     ) {
         self.executor = executor
         self.serverVersion = serverVersion

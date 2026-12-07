@@ -4,11 +4,12 @@ Lightweight native macOS (`macOS 13+`) menu-bar (`LSUIElement`) app built with *
 
 ## Repository Layout
 
-- `Sources/StickitToTheMax/App/` — `AppDelegate.swift` (lifecycle, menu bar, multi-select, screen/power observers), `UpdateManager.swift` (GitHub Releases DMG updater)
+- `Sources/StickitToTheMax/Agent/` — `AgentModels.swift`, `StickyLayoutEngine.swift`, `WorkspaceCommandHandler.swift`, `AgentIPC.swift` (POSIX Unix socket IPC + disk fallback), `MCPServer.swift` (`--mcp` stdio JSON-RPC 2.0), `AgentCLI.swift` (`--cli` subcommands)
+- `Sources/StickitToTheMax/App/` — `AppDelegate.swift` (lifecycle, menu bar, multi-select, screen/power observers, live `WorkspaceBackend`), `UpdateManager.swift` (GitHub Releases DMG updater)
 - `Sources/StickitToTheMax/Models/` — `StickyNote.swift`, `DrawingStroke.swift`, `CanvasTransform.swift`
-- `Sources/StickitToTheMax/Storage/` — `StickyStore.swift`, `DrawingStore.swift`
-- `Sources/StickitToTheMax/UI/` — `StickyWindow.swift`, `StickyWindowController.swift`, `StickyContentView.swift`, `DrawingCanvasOverlay.swift`, `DrawingToolbarWindow.swift`, `MarqueeSelectionOverlay.swift`
-- `Tests/StickitToTheMaxTests/StickyStoreTests.swift` — XCTest unit test suite
+- `Sources/StickitToTheMax/Storage/` — `StickyStore.swift`, `DrawingStore.swift`, `BackupArchive.swift`
+- `Sources/StickitToTheMax/UI/` — `StickyWindow.swift`, `StickyWindowController.swift`, `StickyContentView.swift`, `DrawingCanvasOverlay.swift`, `DrawingToolbarWindow.swift`, `MarqueeSelectionOverlay.swift`, `SettingsWindowController.swift`
+- `Tests/StickitToTheMaxTests/` — `StickyStoreTests.swift`, `AgentInterfaceTests.swift` (XCTest unit test suite)
 - `scripts/bundle.sh` — builds release `.app` bundle at `build/StickitToTheMax.app`
 - `scripts/create-dmg.sh` — builds release `.dmg` installer at `build/StickitToTheMax-<version>.dmg`
 - `docs/index.html` — GitHub Pages website & interactive preview
